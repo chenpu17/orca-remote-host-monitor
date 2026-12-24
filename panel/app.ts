@@ -1,4 +1,4 @@
-import type { FleetSnapshot, HostHistoryPoint, HostSnapshot } from '../src/protocol'
+import type { FleetSnapshot, FleetSnapshotChunk, HostHistoryPoint, HostSnapshot } from '../src/protocol'
 
 type ViewMode = 'bars' | 'rings'
 
@@ -12,12 +12,19 @@ const isZh = (orca.locale || navigator.language || '').toLowerCase().startsWith(
 const copy = isZh
   ? {
       title: '远程主机监控',
+      compactTitle: '主机',
+      probeFailed: '探测请求失败，请重试。',
+      authFailed: 'SSH 认证失败，请检查密钥或账号。',
+      hostKeyFailed: 'SSH 主机密钥验证失败，请核对主机身份。',
+      probeTimeout: '未收到采样数据，请检查连接。',
       onlineSummary: (on: number, total: number) => `${on}/${total} 在线`,
       offlineSection: (n: number) => `离线 / 未连接 (${n})`,
       barsTitle: '进度条视图',
       ringsTitle: '圆环视图',
       refreshTitle: '立即刷新',
       probeAction: '尝试探测',
+      probingAction: '探测中…',
+      retryAction: '重试',
       badgeRemote: '远程',
       badgeSsh: 'SSH',
       badgeLocal: '本机',
@@ -46,12 +53,19 @@ const copy = isZh
     }
   : {
       title: 'Remote Hosts',
+      compactTitle: 'Hosts',
+      probeFailed: 'Probe request failed. Try again.',
+      authFailed: 'SSH authentication failed. Check the key or account.',
+      hostKeyFailed: 'SSH host key verification failed. Verify the host identity.',
+      probeTimeout: 'No samples received. Check the connection.',
       onlineSummary: (on: number, total: number) => `${on}/${total} online`,
       offlineSection: (n: number) => `Offline (${n})`,
       barsTitle: 'Progress bars',
       ringsTitle: 'Ring gauges',
       refreshTitle: 'Refresh now',
       probeAction: 'Probe',
+      probingAction: 'Probing…',
+      retryAction: 'Retry',
       badgeRemote: 'Remote',
       badgeSsh: 'SSH',
       badgeLocal: 'Local',
@@ -81,6 +95,14 @@ const copy = isZh
 
 let viewMode: ViewMode = loadLocalFallbackViewMode()
 let latestSnapshot: FleetSnapshot | null = null
+let pendingChunkBatch: {
+  batchId: string
+  updatedAt: number
+  total: number
+  chunks: Map<number, HostSnapshot[]>
+} | null = null
+const probeRequests = new Set<string>()
+const probeErrors = new Set<string>()
 const expandedHosts = new Set<string>()
 let offlineExpanded = false
 let refreshing = false
@@ -457,20 +479,35 @@ function renderHostCard(host: HostSnapshot): string {
   `
 }
 
+function probeErrorText(reason: string): string {
+  if (/permission denied|no more authentication methods/i.test(reason)) return copy.authFailed
+  if (/host key verification failed/i.test(reason)) return copy.hostKeyFailed
+  if (/SSH stream stalled/i.test(reason)) return copy.probeTimeout
+  return reason || copy.probeFailed
+}
+
 function renderOfflineRow(host: HostSnapshot): string {
   const kindLabel = host.kind === 'remote-server' ? copy.badgeRemote : copy.badgeSsh
+  const isProbing = probeRequests.has(host.id) || (host.probeMode === 'probing' && !probeErrors.has(host.id))
+  const isError = !isProbing && (host.probeMode === 'error' || probeErrors.has(host.id))
+  const reason = probeErrors.has(host.id) ? copy.probeFailed : host.note ?? ''
+  const dotTone = isError ? 'danger' : 'offline'
+  const btnLabel = isProbing ? copy.probingAction : isError ? copy.retryAction : copy.probeAction
   return `
-    <div class="offline-row">
-      <div class="offline-row-left">
-        <span class="status-dot" data-tone="offline"></span>
-        <span class="offline-row-name" title="${escapeHtml(host.name)}">${escapeHtml(host.name)}</span>
-        <span class="badge">${kindLabel}</span>
+    <div class="offline-item" data-host-id="${escapeHtml(host.id)}">
+      <div class="offline-row">
+        <div class="offline-row-left">
+          <span class="status-dot" data-tone="${dotTone}"></span>
+          <span class="offline-row-name" title="${escapeHtml(host.name)}">${escapeHtml(host.name)}</span>
+          <span class="badge">${kindLabel}</span>
+        </div>
+        ${
+          host.hasSshTarget
+            ? `<button type="button" class="probe-btn" data-action="probe-host" data-host-id="${escapeHtml(host.id)}" aria-label="${btnLabel} · ${escapeHtml(host.name)}" aria-busy="${isProbing}"${isProbing ? ' disabled' : ''}>${btnLabel}</button>`
+            : ''
+        }
       </div>
-      ${
-        host.hasSshTarget
-          ? `<button type="button" class="probe-btn" data-action="probe-host" data-host-id="${escapeHtml(host.id)}">${copy.probeAction}</button>`
-          : ''
-      }
+      ${isError ? `<div class="offline-note" role="status" title="${escapeHtml(reason)}">${escapeHtml(probeErrorText(reason))}</div>` : ''}
     </div>
   `
 }
@@ -484,7 +521,9 @@ function computeStructureKey(onlineHosts: HostSnapshot[], offlineHosts: HostSnap
         }:${expandedHosts.has(h.id) ? '1' : '0'}`
     )
     .join('|')
-  const offlineKey = offlineHosts.map((h) => `${h.id}:${h.name}:${h.hasSshTarget ? '1' : '0'}`).join('|')
+  const offlineKey = JSON.stringify(offlineHosts.map((h) => [
+    h.id, h.name, h.hasSshTarget, h.probeMode, h.note, probeRequests.has(h.id), probeErrors.has(h.id)
+  ]))
   return `${viewMode}#${offlineExpanded ? '1' : '0'}#${onlineKey}#${offlineKey}`
 }
 
@@ -603,6 +642,18 @@ function patchOnlineCardsInPlace(content: HTMLElement, onlineHosts: HostSnapshot
   return true
 }
 
+function acceptSnapshot(snapshot: FleetSnapshot | null): void {
+  if (!snapshot) return
+  if (latestSnapshot && snapshot.updatedAt < latestSnapshot.updatedAt) return
+  latestSnapshot = snapshot
+  for (const id of probeErrors) {
+    if (!snapshot.hosts.some((host) => host.id === id && host.connectionState === 'disconnected')) {
+      probeErrors.delete(id)
+    }
+  }
+  renderSnapshot(snapshot)
+}
+
 function renderSnapshot(snapshot: FleetSnapshot): void {
   const pill = document.getElementById('online-pill')
   const content = document.getElementById('content')
@@ -661,7 +712,10 @@ function updateToolbarState(): void {
   const barsBtn = document.getElementById('btn-mode-bars')
   const ringsBtn = document.getElementById('btn-mode-rings')
   const refreshBtn = document.getElementById('btn-refresh')
-  if (titleEl) titleEl.textContent = copy.title
+  if (titleEl) {
+    titleEl.textContent = copy.title
+    titleEl.dataset.compact = copy.compactTitle
+  }
   if (barsBtn) {
     const active = viewMode === 'bars'
     barsBtn.setAttribute('data-active', String(active))
@@ -706,8 +760,7 @@ async function triggerRefresh(): Promise<void> {
   updateToolbarState()
   try {
     const snap = await orca.plugin.request('monitor.refreshNow', {}, { timeoutMs: 12_000 })
-    latestSnapshot = snap
-    renderSnapshot(snap)
+    acceptSnapshot(snap)
   } catch (err) {
     console.error('Refresh failed:', err)
   } finally {
@@ -739,23 +792,57 @@ function bindEvents(): void {
       offlineExpanded = !offlineExpanded
       if (latestSnapshot) renderSnapshot(latestSnapshot)
     } else if (action === 'probe-host' && hostId) {
-      target.setAttribute('disabled', 'true')
+      if (probeRequests.has(hostId)) return
+      probeErrors.delete(hostId)
+      probeRequests.add(hostId)
+      if (latestSnapshot) renderSnapshot(latestSnapshot)
       void orca.plugin
         .request('monitor.probeHost', { hostId }, { timeoutMs: 12_000 })
-        .then((snap) => {
-          latestSnapshot = snap
-          renderSnapshot(snap)
+        .then(acceptSnapshot)
+        .catch(() => {
+          probeErrors.add(hostId)
         })
-        .catch((err) => {
-          console.error('Probe host failed:', err)
-          target.removeAttribute('disabled')
+        .finally(() => {
+          probeRequests.delete(hostId)
+          if (latestSnapshot) renderSnapshot(latestSnapshot)
         })
     }
   })
 
   orca.plugin.on('monitor.snapshot', (snapshot) => {
-    latestSnapshot = snapshot
-    renderSnapshot(snapshot)
+    if (pendingChunkBatch && snapshot.updatedAt >= pendingChunkBatch.updatedAt) pendingChunkBatch = null
+    acceptSnapshot(snapshot)
+  })
+
+  orca.plugin.on('monitor.snapshotChunk', (chunk: FleetSnapshotChunk) => {
+    if (latestSnapshot && chunk.updatedAt < latestSnapshot.updatedAt) return
+    if (pendingChunkBatch && chunk.updatedAt < pendingChunkBatch.updatedAt) return
+    if (!pendingChunkBatch || pendingChunkBatch.batchId !== chunk.batchId) {
+      pendingChunkBatch = {
+        batchId: chunk.batchId,
+        updatedAt: chunk.updatedAt,
+        total: chunk.total,
+        chunks: new Map()
+      }
+    }
+    pendingChunkBatch.chunks.set(chunk.index, chunk.hosts)
+    if (pendingChunkBatch.chunks.size >= pendingChunkBatch.total) {
+      const hosts: HostSnapshot[] = []
+      for (let i = 0; i < pendingChunkBatch.total; i += 1) {
+        const part = pendingChunkBatch.chunks.get(i)
+        if (!part) return
+        hosts.push(...part)
+      }
+      pendingChunkBatch = null
+      const assembled: FleetSnapshot = {
+        updatedAt: chunk.updatedAt,
+        onlineCount: chunk.onlineCount,
+        totalCount: chunk.totalCount,
+        settings: chunk.settings,
+        hosts
+      }
+      acceptSnapshot(assembled)
+    }
   })
 
   orca.plugin.on('monitor.ping', ({ nonce }) => {
@@ -776,9 +863,9 @@ async function boot(): Promise<void> {
 
   try {
     const snapshot = await orca.plugin.request('monitor.getSnapshot', {}, { timeoutMs: 12_000 })
-    latestSnapshot = snapshot
-    renderSnapshot(snapshot)
+    acceptSnapshot(snapshot)
   } catch (err) {
+    if (latestSnapshot) return
     const content = document.getElementById('content')
     if (content) {
       const msg = err instanceof Error ? err.message : String(err)

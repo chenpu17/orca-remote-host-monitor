@@ -2,7 +2,7 @@ export type HostKind = 'remote-server' | 'ssh' | 'local'
 
 export type HostConnectionState = 'connected' | 'disconnected'
 
-export type ProbeMode = 'ssh-stream' | 'orca-fallback' | 'local' | 'idle' | 'error'
+export type ProbeMode = 'ssh-stream' | 'orca-fallback' | 'local' | 'probing' | 'idle' | 'error'
 
 export type DiskMountMetric = {
   mount: string
@@ -98,21 +98,27 @@ export type FleetSnapshot = {
   settings: MonitorSettings
 }
 
+export type FleetSnapshotChunk = FleetSnapshot & {
+  batchId: string
+  index: number
+  total: number
+}
+
 export {}
 
 declare module 'orca' {
   interface PluginRequests {
     'monitor.getSnapshot': {
       input?: Record<string, never>
-      output: FleetSnapshot
+      output: FleetSnapshot | null
     }
     'monitor.refreshNow': {
       input?: { hostId?: string }
-      output: FleetSnapshot
+      output: FleetSnapshot | null
     }
     'monitor.probeHost': {
       input: { hostId: string }
-      output: FleetSnapshot
+      output: FleetSnapshot | null
     }
     'monitor.pong': {
       input: { nonce: string }
@@ -126,6 +132,7 @@ declare module 'orca' {
 
   interface PluginPanelEvents {
     'monitor.snapshot': FleetSnapshot
+    'monitor.snapshotChunk': FleetSnapshotChunk
     'monitor.ping': { nonce: string }
   }
 }

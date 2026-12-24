@@ -10,7 +10,7 @@
 
   --fg-primary: var(--orca-foreground, #111827);
   --fg-secondary: var(--orca-muted-foreground, #6b7280);
-  --fg-tertiary: color-mix(in srgb, var(--fg-secondary) 72%, var(--surface-canvas));
+  --fg-tertiary: var(--fg-secondary);
 
   --hairline: var(--orca-border, rgba(17, 24, 39, 0.1));
   --hairline-strong: color-mix(in srgb, var(--fg-primary) 16%, transparent);
@@ -18,7 +18,7 @@
   /* Semantic state tokens — calm in light mode, crisp in dark mode */
   --state-online: #10b981;
   --state-warn: #d97706;
-  --state-danger: #dc2626;
+  --state-danger: var(--orca-destructive, #dc2626);
   --state-offline: color-mix(in srgb, var(--fg-secondary) 48%, transparent);
 
   /* Bar fills: crisp metric accents for normal load, semantic color when elevated */
@@ -47,7 +47,7 @@ html.dark {
 
   --state-online: #34d399;
   --state-warn: #fbbf24;
-  --state-danger: #f87171;
+  --state-danger: var(--orca-destructive, #f87171);
   --bar-normal-cpu: #60a5fa;
   --bar-normal-mem: #34d399;
   --bar-normal-dsk: #a78bfa;
@@ -110,6 +110,22 @@ body {
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
+}
+
+@media (max-width: 300px) {
+  .topbar-title[data-compact] {
+    font-size: 0;
+  }
+
+  .topbar-title[data-compact]::before {
+    content: attr(data-compact);
+    font-size: 13px;
+  }
+
+  .topbar {
+    padding-inline: 10px;
+    gap: 4px;
+  }
 }
 
 .count-pill {
@@ -193,6 +209,7 @@ body {
 .host-head:focus-visible,
 .section-toggle:focus-visible,
 .fallback-hint-row:focus-visible,
+.github-link:focus-visible,
 .probe-btn:focus-visible {
   outline: 1.5px solid var(--orca-ring, var(--fg-primary));
   outline-offset: 1px;
@@ -368,7 +385,7 @@ body {
 
 .bar-row {
   display: grid;
-  grid-template-columns: 28px 1fr 34px 68px;
+  grid-template-columns: 28px minmax(0, 1fr) 34px 76px;
   align-items: center;
   gap: 7px;
 }
@@ -376,7 +393,7 @@ body {
 .bar-meta {
   text-align: right;
   font-family: var(--font-mono);
-  font-size: 10px;
+  font-size: 11px;
   font-variant-numeric: tabular-nums;
   color: var(--fg-tertiary);
   white-space: nowrap;
@@ -785,7 +802,7 @@ body {
   letter-spacing: 0.03em;
   text-transform: uppercase;
   cursor: pointer;
-  align-self: flex-start;
+  align-self: stretch;
 }
 
 .section-toggle:hover {
@@ -808,9 +825,6 @@ body {
   justify-content: space-between;
   gap: 8px;
   padding: 7px 10px;
-  background: color-mix(in srgb, var(--surface-card) 55%, var(--surface-canvas));
-  border: 1px solid var(--hairline);
-  border-radius: var(--radius-card);
 }
 
 .offline-row-left {
@@ -828,26 +842,45 @@ body {
   text-overflow: ellipsis;
 }
 
+.offline-item {
+  display: flex;
+  flex-direction: column;
+  background: color-mix(in srgb, var(--surface-card) 55%, var(--surface-canvas));
+  border: 1px solid var(--hairline);
+  border-radius: var(--radius-card);
+}
+
+.offline-note {
+  padding: 0 10px 8px 24px;
+  font-size: 12px;
+  line-height: 1.4;
+  color: var(--fg-primary);
+  overflow-wrap: anywhere;
+  user-select: text;
+}
+
 .probe-btn {
-  padding: 2px 7px;
+  width: 68px;
+  height: 24px;
+  padding: 0 4px;
   border-radius: var(--radius-sm);
   border: 1px solid var(--hairline);
   background: var(--surface-card);
-  color: var(--fg-secondary);
-  font-size: 10.5px;
+  color: var(--fg-primary);
+  font: 500 11px var(--font-sans);
   cursor: pointer;
   flex-shrink: 0;
   transition: background-color 140ms ease, color 140ms ease;
 }
 
 .probe-btn:hover:not(:disabled) {
-  background: var(--surface-pill);
-  color: var(--fg-primary);
+  background: var(--orca-accent, var(--surface-pill));
+  color: var(--orca-accent-foreground, var(--fg-primary));
 }
 
 .probe-btn:disabled {
-  opacity: 0.5;
-  cursor: default;
+  color: var(--fg-secondary);
+  cursor: wait;
 }
 
 /* ─── Empty & Skeleton States ─────────────────────────────────────────────── */
@@ -948,7 +981,7 @@ body {
 
 .github-repo {
   font-family: var(--font-mono);
-  font-size: 10.5px;
+  font-size: 11px;
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;

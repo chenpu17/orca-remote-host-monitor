@@ -10,6 +10,7 @@ let cachedKnownHostsPath: string | null = null
 let lastPersistedSshTargets = new Map<string, PersistedSshTarget>()
 let lastCliHosts: OrcaHostListEntry[] | null = null
 let lastCliEnvs: OrcaEnvironmentEntry[] | null = null
+let sshCache: TransientSshCacheState = { lastSshHosts: [], consecutiveMissingSshLists: 0 }
 
 export type DiscoveredConnectionState = HostConnectionState | 'unknown'
 
@@ -25,6 +26,10 @@ export function cleanupTempFiles(): void {
     cachedKnownHostsKey = ''
     cachedKnownHostsPath = null
   }
+  lastCliHosts = null
+  lastCliEnvs = null
+  lastPersistedSshTargets.clear()
+  sshCache = { lastSshHosts: [], consecutiveMissingSshLists: 0 }
 }
 
 export type SshConnectionSpec = {
@@ -345,6 +350,38 @@ export type ReconcileDiscoveryInput = {
   localFallbackName?: string
 }
 
+export type TransientSshCacheState = {
+  lastSshHosts: OrcaHostListEntry[]
+  consecutiveMissingSshLists: number
+}
+
+/**
+ * Orca's `host list` treats SSH enumeration as best-effort and returns `{ ok: true }` with zero
+ * SSH rows when SSH target enumeration transiently fails. Preserve the last known SSH entries on
+ * the first empty list and only accept removal after two consecutive confirmations.
+ */
+export function applyTransientSshHostGuard(
+  incomingHosts: readonly OrcaHostListEntry[],
+  cache: TransientSshCacheState
+): { effectiveHosts: OrcaHostListEntry[]; cache: TransientSshCacheState } {
+  const incomingSsh = incomingHosts.filter(
+    (h) => h.kind === 'ssh' && h.id && !h.id.startsWith('runtime:')
+  )
+  const firstMiss =
+    incomingSsh.length === 0 &&
+    cache.lastSshHosts.length > 0 &&
+    cache.consecutiveMissingSshLists === 0
+  return firstMiss
+    ? {
+        effectiveHosts: [...incomingHosts, ...cache.lastSshHosts],
+        cache: { ...cache, consecutiveMissingSshLists: 1 }
+      }
+    : {
+        effectiveHosts: [...incomingHosts],
+        cache: { lastSshHosts: incomingSsh, consecutiveMissingSshLists: 0 }
+      }
+}
+
 /**
  * Pure host reconciliation: merges paired Remote Servers ONLY via explicit Orca SSH target IDs
  * (`sshAccess.sshTargetId` or `orcadDeployment.sshTargetId`), never by matching display names.
@@ -361,7 +398,39 @@ export function reconcileDiscoveredHosts(input: ReconcileDiscoveryInput): Discov
     }
   }
 
+  const envById = new Map<string, OrcaEnvironmentEntry>()
+  for (const env of cliEnvs) {
+    if (env.id) envById.set(env.id, env)
+  }
+
+  const environmentHosts = new Map<string, OrcaHostListEntry>()
+  for (const h of cliHosts) {
+    if (h.kind === 'environment' && h.id) environmentHosts.set(h.id, h)
+  }
+  const envIds = new Set([...envById.keys(), ...environmentHosts.keys()])
+
   const consumedSshIds = new Set<string>()
+  for (const envId of envIds) {
+    const env = envById.get(envId)
+    const linkedSshId = env?.sshAccess?.sshTargetId || env?.orcadDeployment?.sshTargetId || null
+    if (linkedSshId) consumedSshIds.add(linkedSshId)
+  }
+
+  // Count display names across all resulting cards so name-based user overrides only apply when unambiguous.
+  const nameCounts = new Map<string, number>()
+  const addName = (n: string): void => {
+    nameCounts.set(n, (nameCounts.get(n) ?? 0) + 1)
+  }
+  for (const envId of envIds) {
+    const env = envById.get(envId)
+    const cliEnvHost = environmentHosts.get(envId)
+    addName(env?.name || cliEnvHost?.name || envId)
+  }
+  for (const [sshId, entry] of sshEntryById.entries()) {
+    if (consumedSshIds.has(sshId)) continue
+    addName(entry.name || sshId)
+  }
+
   const discovered: DiscoveredHost[] = []
 
   // 1. Optional local machine.
@@ -379,47 +448,50 @@ export function reconcileDiscoveredHosts(input: ReconcileDiscoveryInput): Discov
   }
 
   // 2. Paired Remote Servers (merged ONLY via explicit SSH target ID links).
-  const envById = new Map<string, OrcaEnvironmentEntry>()
-  for (const env of cliEnvs) {
-    if (env.id) envById.set(env.id, env)
-  }
-
-  const envIds = new Set<string>(envById.keys())
-  for (const h of cliHosts) {
-    if (h.kind === 'environment' && h.id) envIds.add(h.id)
-  }
-
   for (const envId of envIds) {
     const env = envById.get(envId)
-    const cliEnvHost = cliHosts.find((h) => h.kind === 'environment' && h.id === envId)
+    const cliEnvHost = environmentHosts.get(envId)
     const name = env?.name || cliEnvHost?.name || envId
+    const hostId = `env:${envId}`
+    const nameIsUnique = nameCounts.get(name) === 1 && !envIds.has(name) && !sshEntryById.has(name)
 
     const linkedSshId = env?.sshAccess?.sshTargetId || env?.orcadDeployment?.sshTargetId || null
     const linkedSshEntry = linkedSshId ? sshEntryById.get(linkedSshId) : undefined
-    if (linkedSshId) consumedSshIds.add(linkedSshId)
 
     const persistedTarget = linkedSshId ? persistedSshTargets.get(linkedSshId) : undefined
-    let sshSpec: SshConnectionSpec | null =
+    const explicitOverride =
+      overrides.get(hostId) ??
       overrides.get(envId) ??
-      overrides.get(name) ??
+      (linkedSshId ? overrides.get(`ssh:${linkedSshId}`) ?? overrides.get(linkedSshId) : undefined) ??
+      (nameIsUnique ? overrides.get(name) : undefined)
+
+    // Only a linked SSH target may supply a config alias.
+    let sshSpec: SshConnectionSpec | null =
+      explicitOverride ??
       (persistedTarget ? buildSshSpecFromPersisted(persistedTarget) : null)
 
-    if (!sshSpec && sshAliases.has(name)) {
-      sshSpec = { configHost: name, useConfigHostDirectly: true, host: name, port: 22 }
+    if (!sshSpec && !persistedTarget && linkedSshEntry?.name && sshAliases.has(linkedSshEntry.name)) {
+      sshSpec = {
+        configHost: linkedSshEntry.name,
+        useConfigHostDirectly: true,
+        host: linkedSshEntry.name,
+        port: 22
+      }
     }
 
-    // Prefer backing SSH connection state when linked; otherwise inspect environment entry or mark unknown
-    // (Orca's `host list` omits `connected` on environment rows so unknown triggers live diagnostics probing).
+    // A missing linked target is not permission to start a disconnected SSH probe.
     let connectionState: DiscoveredConnectionState
     if (linkedSshEntry) {
       const sshState = resolveExplicitConnectionState(linkedSshEntry)
       connectionState = sshState === 'unknown' ? 'disconnected' : sshState
+    } else if (linkedSshId) {
+      connectionState = 'disconnected'
     } else {
       connectionState = resolveExplicitConnectionState(cliEnvHost)
     }
 
     discovered.push({
-      id: `env:${envId}`,
+      id: hostId,
       name,
       kind: 'remote-server',
       connectionState,
@@ -433,13 +505,17 @@ export function reconcileDiscoveredHosts(input: ReconcileDiscoveryInput): Discov
   for (const [sshId, entry] of sshEntryById.entries()) {
     if (consumedSshIds.has(sshId)) continue
     const name = entry.name || sshId
+    const hostId = `ssh:${sshId}`
+    const nameIsUnique = nameCounts.get(name) === 1 && !envIds.has(name) && !sshEntryById.has(name)
     const persistedTarget = persistedSshTargets.get(sshId)
+
     let sshSpec: SshConnectionSpec | null =
+      overrides.get(hostId) ??
       overrides.get(sshId) ??
-      overrides.get(name) ??
+      (nameIsUnique ? overrides.get(name) : undefined) ??
       (persistedTarget ? buildSshSpecFromPersisted(persistedTarget) : null)
 
-    if (!sshSpec && sshAliases.has(name)) {
+    if (!sshSpec && sshAliases.has(name) && !persistedTarget) {
       sshSpec = { configHost: name, useConfigHostDirectly: true, host: name, port: 22 }
     }
 
@@ -448,7 +524,7 @@ export function reconcileDiscoveredHosts(input: ReconcileDiscoveryInput): Discov
       explicitState === 'connected' ? 'connected' : 'disconnected'
 
     discovered.push({
-      id: `ssh:${sshId}`,
+      id: hostId,
       name,
       kind: 'ssh',
       connectionState,
@@ -498,7 +574,18 @@ export async function discoverHosts(options: {
   )
 
   if (hostListEnv.ok && Array.isArray(hostListEnv.result?.hosts)) {
-    lastCliHosts = hostListEnv.result.hosts
+    const guarded = applyTransientSshHostGuard(hostListEnv.result.hosts, sshCache)
+    // Repeated empty CLI results can also mean the runtime is unavailable.
+    const confirmed = guarded.cache.lastSshHosts.length === 0
+      ? sshCache.lastSshHosts.filter((host) => host.id && persistedSshTargets.has(host.id))
+      : []
+    if (confirmed.length) {
+      const offline = confirmed.map((host) => ({ ...host, connected: false, connectionStatus: 'disconnected' }))
+      guarded.effectiveHosts.push(...offline)
+      guarded.cache.lastSshHosts = offline
+    }
+    lastCliHosts = guarded.effectiveHosts
+    sshCache = guarded.cache
   }
   if (envListEnv.ok && Array.isArray(envListEnv.result?.environments)) {
     lastCliEnvs = envListEnv.result.environments
@@ -506,8 +593,8 @@ export async function discoverHosts(options: {
 
   // Throw when both calls fail, or when `host list` fails with no cached baseline (prevents dropping SSH hosts
   // or misclassifying disconnected SSH-backed servers as unknown/connected).
-  if ((!hostListEnv.ok && !envListEnv.ok) || (!hostListEnv.ok && lastCliHosts === null)) {
-    throw new Error(`Orca host discovery failed: ${hostListEnv.ok ? envListEnv.message : hostListEnv.message}`)
+  if (!hostListEnv.ok && (!envListEnv.ok || lastCliHosts === null)) {
+    throw new Error(`Orca host discovery failed: ${hostListEnv.message}`)
   }
 
   return reconcileDiscoveredHosts({

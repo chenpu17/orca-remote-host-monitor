@@ -18,6 +18,17 @@ orca plugin install chenpu17/orca-remote-host-monitor
 - **Compact progress-bar cards + 1-click ring view**: Aligned `CPU`, `MEM`, `DSK` bars with capacity details and live `NET ↓ / ↑` throughput. Click any host card to expand disk mounts, load average, uptime, and recent CPU/MEM sparkline.
 - **Native light/dark & bilingual UI**: Automatically follows Orca's theme tokens (`--orca-*`) and locale (English / 简体中文).
 
+## Custom SSH aliases
+
+In the plugin settings, enter one mapping per line under **Custom SSH aliases**. A unique name works directly, for example `build-server=build-alias`. If two hosts share a name, run `orca host list --json` and use the host's ID with the prefix for its kind.
+
+```text
+env:<environment-id>=build-alias
+ssh:<ssh-target-id>=ops@192.0.2.10:2222
+```
+
+Only an explicit SSH target link merges a Remote Server with an SSH host. An unlinked Remote Server uses Orca diagnostics unless you configure an override.
+
 ## Screenshots
 
 | Deep Diagnostics & Sparklines | Ring Gauge Mode & Status Bar |
