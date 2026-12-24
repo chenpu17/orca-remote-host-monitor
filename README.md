@@ -1,0 +1,46 @@
+# Remote Host Monitor for Orca
+
+Live **CPU, Memory, Disk, and Network** observability for your local machine and every Remote Server / SSH host in [Orca](https://orca.dev), styled to match Orca's native light and dark themes.
+
+## Install
+
+```sh
+orca plugin install chenpu17/orca-remote-host-monitor
+```
+
+## Features
+
+- **Compact rotating status bar**: Displays local `CPU%·MEM%` alongside a rotating remote host summary (`17%·75% | 3·1 10%·30%`), with a numbered hover tooltip and 1-click access to the sidebar panel.
+- **Zero remote installation**: Streams lightweight `/proc` + `df` samples over a single persistent `ssh` connection per connected host (~500 bytes/sample), honoring Orca's verified `ssh-host-keys.json`.
+- **Graceful Orca fallback**: Automatically discovers both paired **Remote Servers** and **SSH Hosts** configured in Orca. When SSH key auth is not yet configured for a paired Remote Server, falls back cleanly to Orca's built-in diagnostics channel (CPU & Memory) until SSH key auth is enabled.
+- **Compact progress-bar cards + 1-click ring view**: Aligned `CPU`, `MEM`, `DSK` bars with capacity details and live `NET ↓ / ↑` throughput. Click any host card to expand disk mounts, load average, uptime, and recent CPU/MEM sparkline.
+- **Native light/dark & bilingual UI**: Automatically follows Orca's theme tokens (`--orca-*`) and locale (English / 简体中文).
+
+## Development
+
+```sh
+# Validate manifest & code
+orca plugin validate .
+
+# Run unit tests
+orca plugin test .
+
+# Load and watch with hot reload
+orca plugin dev watch .
+```
+
+## Publishing to Orca Community Catalog
+
+1. Ensure the `orca-plugin` topic is set on GitHub:
+   ```sh
+   gh repo edit chenpu17/orca-remote-host-monitor --add-topic orca-plugin
+   ```
+2. Generate the pinned release entry for `stablyai/orca-community-plugins`:
+   ```sh
+   orca plugin release-entry .
+   ```
+   and submit it to `orca-catalog.json` via pull request.
+
+## License
+
+MIT

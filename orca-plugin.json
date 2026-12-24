@@ -1,0 +1,91 @@
+{
+  "$schema": "https://raw.githubusercontent.com/stablyai/orca/main/docs/schemas/plugins/orca-plugin.v2.schema.json",
+  "manifestVersion": 2,
+  "execution": "trusted-worker",
+  "id": "remote-host-monitor",
+  "name": "Remote Host Monitor",
+  "version": "0.1.0",
+  "description": "Live CPU, memory, disk, and network monitoring for local and remote SSH servers in Orca.",
+  "license": "MIT",
+  "author": {
+    "name": "chenpu17"
+  },
+  "repository": "https://github.com/chenpu17/orca-remote-host-monitor",
+  "engines": {
+    "orca": ">=1.4.248"
+  },
+  "pluginApi": 1,
+  "main": "src/worker.ts",
+  "contributes": {
+    "panels": [
+      {
+        "id": "monitor",
+        "title": "Remote Hosts",
+        "icon": "activity",
+        "entry": "panel/index.html",
+        "ui": "html"
+      }
+    ],
+    "commands": [
+      {
+        "id": "open-monitor",
+        "title": "Remote Host Monitor: Open Panel"
+      },
+      {
+        "id": "refresh-now",
+        "title": "Remote Host Monitor: Refresh Now"
+      }
+    ],
+    "statusBarItems": [
+      {
+        "id": "summary",
+        "icon": "activity",
+        "text": "Hosts",
+        "tooltip": "Remote Host Monitor — click to open panel",
+        "command": "open-monitor"
+      }
+    ],
+    "settings": [
+      {
+        "key": "pollIntervalSec",
+        "title": "Refresh interval (seconds)",
+        "description": "How often connected hosts report CPU, memory, disk, and network metrics.",
+        "type": "integer",
+        "default": 3,
+        "minimum": 2,
+        "maximum": 60
+      },
+      {
+        "key": "showLocalMachine",
+        "title": "Include this machine",
+        "description": "Also display local computer CPU, memory, disk, and network alongside remote hosts.",
+        "type": "boolean",
+        "default": true
+      },
+      {
+        "key": "probeDisconnectedSsh",
+        "title": "Probe disconnected SSH hosts",
+        "description": "When enabled, attempts SSH probes even for hosts currently marked disconnected in Orca.",
+        "type": "boolean",
+        "default": false
+      },
+      {
+        "key": "sshHostOverrides",
+        "title": "Custom SSH aliases (optional)",
+        "description": "One per line as `HostName=ssh-alias` (or `HostName=user@ip:port`) to override SSH target resolution.",
+        "type": "string",
+        "multiline": true,
+        "default": "",
+        "placeholder": "prod-web-1=ubuntu@192.0.2.10:22"
+      }
+    ]
+  },
+  "capabilities": [
+    {
+      "kind": "settings:own"
+    },
+    {
+      "kind": "storage:own"
+    }
+  ]
+}

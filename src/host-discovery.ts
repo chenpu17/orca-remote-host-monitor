@@ -1,0 +1,467 @@
+import { existsSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs'
+import os from 'node:os'
+import path from 'node:path'
+import { parseOrcaEnvelope, runOrcaCli } from './cli.ts'
+import type { HostConnectionState, HostKind } from './protocol.ts'
+
+let tempDirPath: string | null = null
+let cachedKnownHostsKey = ''
+let cachedKnownHostsPath: string | null = null
+let lastPersistedSshTargets = new Map<string, PersistedSshTarget>()
+
+/** Removes any temporary known_hosts directory created during this worker's lifetime. */
+export function cleanupTempFiles(): void {
+  if (tempDirPath) {
+    try {
+      rmSync(tempDirPath, { recursive: true, force: true })
+    } catch {
+      // Best-effort cleanup.
+    }
+    tempDirPath = null
+    cachedKnownHostsKey = ''
+    cachedKnownHostsPath = null
+  }
+}
+
+export type SshConnectionSpec = {
+  /** Use this alias directly when derived from ~/.ssh/config so OpenSSH resolves Include/Match rules. */
+  configHost?: string
+  useConfigHostDirectly: boolean
+  host: string
+  port: number
+  username?: string
+  identityFile?: string
+  identityFileNone?: boolean
+  identityAgent?: string
+  identitiesOnly?: boolean
+  jumpHost?: string
+  proxyCommand?: string
+}
+
+export type DiscoveredHost = {
+  id: string
+  name: string
+  kind: HostKind
+  connectionState: HostConnectionState
+  environmentId: string | null
+  sshTargetId: string | null
+  sshSpec: SshConnectionSpec | null
+}
+
+type OrcaHostListEntry = {
+  kind?: string
+  name?: string
+  id?: string
+  machineName?: string
+  connected?: boolean
+  connectionStatus?: string
+}
+
+type OrcaEnvironmentEntry = {
+  id?: string
+  name?: string
+  orcadDeployment?: {
+    sshTargetId?: string
+  }
+}
+
+type PersistedSshTarget = {
+  id?: string
+  label?: string
+  owner?: { type?: string }
+  configHost?: string
+  host?: string
+  port?: number
+  username?: string
+  identityFile?: string
+  identityFileNone?: boolean
+  identityAgent?: string
+  identitiesOnly?: boolean
+  jumpHost?: string
+  proxyCommand?: string
+  source?: string
+}
+
+function getOrcaUserDataPath(): string {
+  if (process.env.ORCA_USER_DATA_PATH) {
+    return process.env.ORCA_USER_DATA_PATH
+  }
+  const home = os.homedir()
+  if (process.platform === 'darwin') {
+    return path.join(home, 'Library', 'Application Support', 'orca')
+  }
+  if (process.platform === 'win32') {
+    return path.join(process.env.APPDATA || path.join(home, 'AppData', 'Roaming'), 'orca')
+  }
+  return path.join(process.env.XDG_CONFIG_HOME || path.join(home, '.config'), 'orca')
+}
+
+function getActiveOrcaProfileDir(): string | null {
+  const userDataPath = getOrcaUserDataPath()
+  const indexPath = path.join(userDataPath, 'orca-profile-index.json')
+  if (!existsSync(indexPath)) return null
+  try {
+    const idx = JSON.parse(readFileSync(indexPath, 'utf8')) as {
+      activeProfileId?: string
+      profiles?: Array<{ id?: string }>
+    }
+    const profileId = idx.activeProfileId || idx.profiles?.[0]?.id || null
+    if (!profileId) return null
+    const dir = path.join(userDataPath, 'profiles', profileId)
+    return existsSync(dir) ? dir : null
+  } catch {
+    return null
+  }
+}
+
+/**
+ * Exports host keys already accepted by the user in Orca (`ssh-host-keys.json`) into a
+ * private per-process OpenSSH known_hosts file so `ssh` enforces strict host-key verification
+ * against both `~/.ssh/known_hosts` and Orca's own trusted host keys.
+ */
+export function buildOrcaVerifiedKnownHostsFile(): string | null {
+  const profileDir = getActiveOrcaProfileDir()
+  if (!profileDir) return null
+  const keysPath = path.join(profileDir, 'ssh-host-keys.json')
+  if (!existsSync(keysPath)) return null
+
+  try {
+    const st = statSync(keysPath)
+    const cacheKey = `${keysPath}:${st.mtimeMs}:${st.size}`
+    if (cachedKnownHostsPath && cachedKnownHostsKey === cacheKey && existsSync(cachedKnownHostsPath)) {
+      return cachedKnownHostsPath
+    }
+
+    const parsed = JSON.parse(readFileSync(keysPath, 'utf8')) as {
+      hostKeys?: Array<{ host?: string; port?: number; keyType?: string; key?: string }>
+    }
+    const records = Array.isArray(parsed.hostKeys) ? parsed.hostKeys : []
+    const lines: string[] = []
+    for (const rec of records) {
+      if (!rec?.host || !rec?.keyType || !rec?.key) continue
+      const host = rec.host.trim().toLowerCase()
+      // Reject whitespace, control chars, OpenSSH known_hosts wildcards/markers, and leading dash.
+      if (
+        !host ||
+        host.startsWith('-') ||
+        /[\s\r\n\0*?,!@#[\]]/.test(host) ||
+        /[\s\r\n\0]/.test(rec.keyType) ||
+        /[\s\r\n\0]/.test(rec.key)
+      ) {
+        continue
+      }
+      const port =
+        typeof rec.port === 'number' && Number.isInteger(rec.port) && rec.port >= 1 && rec.port <= 65535
+          ? rec.port
+          : 22
+      const hostPattern = port === 22 ? host : `[${host}]:${port}`
+      lines.push(`${hostPattern} ${rec.keyType} ${rec.key}`)
+    }
+    if (lines.length === 0) return null
+
+    if (!tempDirPath || !existsSync(tempDirPath)) {
+      tempDirPath = mkdtempSync(path.join(os.tmpdir(), 'orca-rhm-'))
+    }
+    const outPath = path.join(tempDirPath, 'orca_known_hosts')
+    writeFileSync(outPath, `${lines.join('\n')}\n`, { mode: 0o600 })
+    cachedKnownHostsKey = cacheKey
+    cachedKnownHostsPath = outPath
+    return outPath
+  } catch {
+    return null
+  }
+}
+
+/** Reads Orca's persisted sshTargets read-only from the active profile SQLite store, if accessible. */
+async function readOrcaPersistedSshTargets(): Promise<Map<string, PersistedSshTarget>> {
+  const result = new Map<string, PersistedSshTarget>()
+  const profileDir = getActiveOrcaProfileDir()
+  if (!profileDir) return result
+
+  const dbPath = path.join(profileDir, 'profile-state.db')
+  if (!existsSync(dbPath)) return result
+
+  try {
+    const sqlite = (await import('node:sqlite')) as {
+      DatabaseSync: new (file: string, opts?: { readOnly?: boolean }) => {
+        exec: (sql: string) => void
+        prepare: (sql: string) => {
+          get: (...args: unknown[]) => { payload?: string } | undefined
+          all: (...args: unknown[]) => Array<{ payload?: string }>
+        }
+        close: () => void
+      }
+    }
+    const db = new sqlite.DatabaseSync(dbPath, { readOnly: true })
+    try {
+      db.exec('PRAGMA busy_timeout = 500')
+      const doc = db
+        .prepare('SELECT payload FROM profile_state_documents WHERE domain = ?')
+        .get('sshTargets')
+      let targets: PersistedSshTarget[] = []
+      if (doc?.payload) {
+        const parsed = JSON.parse(doc.payload)
+        if (Array.isArray(parsed)) targets = parsed as PersistedSshTarget[]
+      } else {
+        const parts = db
+          .prepare('SELECT payload FROM profile_state_document_parts WHERE domain = ? ORDER BY ordinal')
+          .all('sshTargets')
+        for (const part of parts) {
+          if (!part.payload) continue
+          const parsed = JSON.parse(part.payload)
+          if (parsed && typeof parsed === 'object') {
+            targets.push(parsed as PersistedSshTarget)
+          }
+        }
+      }
+      for (const target of targets) {
+        if (target?.id && !target.owner) {
+          result.set(target.id, target)
+        }
+      }
+      lastPersistedSshTargets = result
+      return result
+    } finally {
+      db.close()
+    }
+  } catch {
+    // Preserve last-known-good targets across transient SQLITE_BUSY contention.
+    return new Map(lastPersistedSshTargets)
+  }
+}
+
+/** Reads Host aliases declared in ~/.ssh/config so standalone aliases can be matched. */
+function readUserSshConfigAliases(): Set<string> {
+  const aliases = new Set<string>()
+  const configPath = path.join(os.homedir(), '.ssh', 'config')
+  if (!existsSync(configPath)) return aliases
+  try {
+    const content = readFileSync(configPath, 'utf8')
+    for (const line of content.split(/\r?\n/)) {
+      const match = /^\s*Host\s+(.+)$/i.exec(line)
+      if (!match) continue
+      for (const token of match[1]!.trim().split(/\s+/)) {
+        if (!token || token.includes('*') || token.includes('?') || token.startsWith('!')) continue
+        aliases.add(token)
+      }
+    }
+  } catch {
+    // Ignore unreadable ~/.ssh/config.
+  }
+  return aliases
+}
+
+/** Parses `HostName=user@host:port` or `HostName=ssh-alias` lines from plugin settings. */
+export function parseSshOverrides(raw: string): Map<string, SshConnectionSpec> {
+  const map = new Map<string, SshConnectionSpec>()
+  for (const rawLine of raw.split(/\r?\n/)) {
+    const line = rawLine.trim()
+    if (!line || line.startsWith('#') || line.includes('\0')) continue
+    const eq = line.indexOf('=')
+    if (eq <= 0) continue
+    const key = line.slice(0, eq).trim()
+    const target = line.slice(eq + 1).trim()
+    if (!key || !target) continue
+
+    const userHostPort = /^(?:([^@\s]+)@)?(?:\[([0-9a-fA-F:]+)\]|([^:\s]+))(?::(\d+))?$/.exec(target)
+    if (!userHostPort) continue
+    const username = userHostPort[1]
+    const host = (userHostPort[2] ?? userHostPort[3])!
+    if (!host || host.startsWith('-') || (username && username.startsWith('-'))) continue
+    const port = userHostPort[4] ? Number.parseInt(userHostPort[4], 10) : 22
+    if (!Number.isInteger(port) || port < 1 || port > 65535) continue
+    const hasExplicitDetails = Boolean(username || userHostPort[4] || userHostPort[2])
+
+    map.set(key, {
+      configHost: hasExplicitDetails ? undefined : host,
+      useConfigHostDirectly: !hasExplicitDetails,
+      host,
+      port,
+      username
+    })
+  }
+  return map
+}
+
+function sanitizeOpt(value: string | undefined): string | undefined {
+  if (!value || /[\r\n\0]/.test(value)) return undefined
+  return value
+}
+
+function buildSshSpecFromPersisted(target: PersistedSshTarget): SshConnectionSpec | null {
+  const host = sanitizeOpt(target.host || target.configHost || '')
+  const configHost = sanitizeOpt(target.configHost)
+  if (!host || host.startsWith('-')) return null
+  if (configHost && configHost.startsWith('-')) return null
+  const username = sanitizeOpt(target.username)
+  if (username && username.startsWith('-')) return null
+  const port =
+    typeof target.port === 'number' && Number.isInteger(target.port) && target.port >= 1 && target.port <= 65535
+      ? target.port
+      : 22
+  const useConfigHostDirectly = target.source === 'ssh-config' && Boolean(configHost)
+  return {
+    configHost,
+    useConfigHostDirectly,
+    host,
+    port,
+    username,
+    identityFile: sanitizeOpt(target.identityFile),
+    identityFileNone: target.identityFileNone === true,
+    identityAgent: sanitizeOpt(target.identityAgent),
+    identitiesOnly: target.identitiesOnly === true,
+    jumpHost: sanitizeOpt(target.jumpHost),
+    proxyCommand: sanitizeOpt(target.proxyCommand)
+  }
+}
+
+export async function discoverHosts(options: {
+  showLocalMachine: boolean
+  sshHostOverrides: string
+}): Promise<DiscoveredHost[]> {
+  const [hostListRes, envListRes, persistedSshTargets] = await Promise.all([
+    runOrcaCli(['host', 'list', '--json'], { timeoutMs: 8_000 }),
+    runOrcaCli(['environment', 'list', '--json'], { timeoutMs: 8_000 }),
+    readOrcaPersistedSshTargets()
+  ])
+
+  const overrides = parseSshOverrides(options.sshHostOverrides)
+  const sshAliases = readUserSshConfigAliases()
+
+  const hostListEnv = parseOrcaEnvelope<{ hosts?: OrcaHostListEntry[] }>(
+    hostListRes.stdout,
+    hostListRes.stderr
+  )
+  const envListEnv = parseOrcaEnvelope<{ environments?: OrcaEnvironmentEntry[] }>(
+    envListRes.stdout,
+    envListRes.stderr
+  )
+
+  // Throw on transient CLI failure so the worker preserves existing host states and active SSH streams.
+  if (!hostListEnv.ok && !envListEnv.ok) {
+    throw new Error(`Orca host discovery failed: ${hostListEnv.message}`)
+  }
+
+  const cliHosts = hostListEnv.ok && Array.isArray(hostListEnv.result?.hosts) ? hostListEnv.result.hosts : []
+  const cliEnvs =
+    envListEnv.ok && Array.isArray(envListEnv.result?.environments) ? envListEnv.result.environments : []
+
+  const sshEntryById = new Map<string, OrcaHostListEntry>()
+  const sshEntryByName = new Map<string, OrcaHostListEntry>()
+  for (const h of cliHosts) {
+    if (h.kind === 'ssh' && h.id) {
+      // Skip internal runtime-owned per-workspace SSH targets.
+      if (h.id.startsWith('runtime:')) continue
+      sshEntryById.set(h.id, h)
+      if (h.name) sshEntryByName.set(h.name, h)
+    }
+  }
+
+  const consumedSshIds = new Set<string>()
+  const discovered: DiscoveredHost[] = []
+
+  // 1. Optional local machine.
+  if (options.showLocalMachine) {
+    const localEntry = cliHosts.find((h) => h.kind === 'local')
+    discovered.push({
+      id: 'local',
+      name: localEntry?.machineName || os.hostname(),
+      kind: 'local',
+      connectionState: 'connected',
+      environmentId: null,
+      sshTargetId: null,
+      sshSpec: null
+    })
+  }
+
+  // 2. Paired Remote Servers (merged with their backing SSH target so each physical server shows once).
+  const envById = new Map<string, OrcaEnvironmentEntry>()
+  for (const env of cliEnvs) {
+    if (env.id) envById.set(env.id, env)
+  }
+
+  // Include any environment from `host list` even if `environment list` was partial.
+  const envIds = new Set<string>(envById.keys())
+  for (const h of cliHosts) {
+    if (h.kind === 'environment' && h.id) envIds.add(h.id)
+  }
+
+  for (const envId of envIds) {
+    const env = envById.get(envId)
+    const cliEnvHost = cliHosts.find((h) => h.kind === 'environment' && h.id === envId)
+    const name = env?.name || cliEnvHost?.name || envId
+
+    const linkedSshId = env?.orcadDeployment?.sshTargetId || sshEntryByName.get(name)?.id || null
+    const linkedSshEntry = linkedSshId ? sshEntryById.get(linkedSshId) : undefined
+    if (linkedSshId) consumedSshIds.add(linkedSshId)
+
+    const persistedTarget = linkedSshId ? persistedSshTargets.get(linkedSshId) : undefined
+    let sshSpec: SshConnectionSpec | null =
+      overrides.get(name) ??
+      overrides.get(envId) ??
+      (persistedTarget ? buildSshSpecFromPersisted(persistedTarget) : null)
+
+    if (!sshSpec && sshAliases.has(name)) {
+      sshSpec = { configHost: name, useConfigHostDirectly: true, host: name, port: 22 }
+    }
+
+    // Trust the backing SSH connection state when present, otherwise use the environment host's own state.
+    const isConnected = linkedSshEntry
+      ? linkedSshEntry.connected === true || linkedSshEntry.connectionStatus === 'connected'
+      : cliEnvHost
+        ? cliEnvHost.connected === true || cliEnvHost.connectionStatus === 'connected'
+        : true
+
+    discovered.push({
+      id: `env:${envId}`,
+      name,
+      kind: 'remote-server',
+      connectionState: isConnected ? 'connected' : 'disconnected',
+      environmentId: envId,
+      sshTargetId: linkedSshId,
+      sshSpec
+    })
+  }
+
+  // 3. Standalone SSH hosts (not already merged into a Remote Server).
+  for (const [sshId, entry] of sshEntryById.entries()) {
+    if (consumedSshIds.has(sshId)) continue
+    const name = entry.name || sshId
+    const persistedTarget = persistedSshTargets.get(sshId)
+    let sshSpec: SshConnectionSpec | null =
+      overrides.get(name) ??
+      overrides.get(sshId) ??
+      (persistedTarget ? buildSshSpecFromPersisted(persistedTarget) : null)
+
+    if (!sshSpec && sshAliases.has(name)) {
+      sshSpec = { configHost: name, useConfigHostDirectly: true, host: name, port: 22 }
+    }
+
+    const isConnected = entry.connected === true || entry.connectionStatus === 'connected'
+
+    discovered.push({
+      id: `ssh:${sshId}`,
+      name,
+      kind: 'ssh',
+      connectionState: isConnected ? 'connected' : 'disconnected',
+      environmentId: null,
+      sshTargetId: sshId,
+      sshSpec
+    })
+  }
+
+  // Sort: connected first (remote-server before ssh), then local, then disconnected.
+  discovered.sort((a, b) => {
+    const rank = (h: DiscoveredHost): number => {
+      if (h.kind === 'local') return 0
+      if (h.connectionState === 'connected' && h.kind === 'remote-server') return 1
+      if (h.connectionState === 'connected' && h.kind === 'ssh') return 2
+      if (h.kind === 'remote-server') return 3
+      return 4
+    }
+    const diff = rank(a) - rank(b)
+    return diff !== 0 ? diff : a.name.localeCompare(b.name)
+  })
+
+  return discovered
+}

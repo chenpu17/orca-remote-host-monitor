@@ -1,0 +1,68 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>Remote Host Monitor</title>
+    <link rel="stylesheet" href="./styles.css" />
+  </head>
+  <body>
+    <div id="app" class="shell">
+      <header class="topbar">
+        <div class="topbar-left">
+          <h1 id="title" class="topbar-title">Remote Hosts</h1>
+          <span id="online-pill" class="count-pill" aria-live="polite">—</span>
+        </div>
+        <div class="topbar-actions">
+          <div class="segmented" role="group" aria-label="View mode">
+            <button
+              id="btn-mode-bars"
+              type="button"
+              class="seg-btn"
+              data-active="true"
+              aria-pressed="true"
+              title="Progress bars"
+              aria-label="Progress bars"
+            >
+              <svg viewBox="0 0 16 16" width="13" height="13" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round">
+                <path d="M2.5 4h11" />
+                <path d="M2.5 8h7.5" />
+                <path d="M2.5 12h9.5" />
+              </svg>
+            </button>
+            <button
+              id="btn-mode-rings"
+              type="button"
+              class="seg-btn"
+              data-active="false"
+              aria-pressed="false"
+              title="Ring gauges"
+              aria-label="Ring gauges"
+            >
+              <svg viewBox="0 0 16 16" width="13" height="13" fill="none" stroke="currentColor" stroke-width="1.6">
+                <circle cx="8" cy="8" r="5.2" stroke-opacity="0.28" />
+                <path d="M8 2.8a5.2 5.2 0 1 1-4.5 7.8" stroke-linecap="round" />
+              </svg>
+            </button>
+          </div>
+          <button id="btn-refresh" type="button" class="icon-btn" title="Refresh" aria-label="Refresh">
+            <svg class="refresh-icon" viewBox="0 0 16 16" width="13" height="13" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round">
+              <path d="M13.5 8a5.5 5.5 0 1 1-1.35-3.6" />
+              <path d="M13.5 2.75v2.75h-2.75" />
+            </svg>
+          </button>
+        </div>
+      </header>
+
+      <main id="content" class="content">
+        <div class="skeleton-stack">
+          <div class="skeleton-card"></div>
+          <div class="skeleton-card"></div>
+          <div class="skeleton-card"></div>
+        </div>
+      </main>
+    </div>
+
+    <script type="module" src="./app.ts"></script>
+  </body>
+</html>
