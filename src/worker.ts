@@ -11,6 +11,11 @@ import type {
   MonitorSettings,
   ProbeMode
 } from './protocol.ts'
+import {
+  fitSnapshotWithinLimit,
+  getSshPriorityMs,
+  isSampleFresh
+} from './snapshot-utils.ts'
 import { SshHostStream, sshSpecFingerprint } from './ssh-probe.ts'
 import { buildStatusBarSummary } from './status-bar.ts'
 
@@ -36,6 +41,7 @@ type HostRuntimeState = {
   streamFingerprint: string
   sshFailed: boolean
   manualProbeActive: boolean
+  manualProbeFailures: number
 }
 
 let activeStop: (() => void) | null = null
@@ -106,27 +112,42 @@ export default async function activate(orca: OrcaWorkerApi): Promise<void> {
     }
   }
 
-  function buildSnapshot(): FleetSnapshot {
+  function buildSnapshot(nowMs: number = Date.now()): FleetSnapshot {
     const hosts: HostSnapshot[] = []
     let onlineCount = 0
 
     for (const state of hostStates.values()) {
       const d = state.discovered
+      const fresh = isSampleFresh(state.sampledAt, settings.pollIntervalSec, nowMs)
+      const stale = state.metrics !== null && !fresh
+
       const effectivelyConnected =
+        d.kind === 'local' ||
         d.connectionState === 'connected' ||
-        (state.probeMode === 'ssh-stream' && state.sampledAt !== null && Date.now() - state.sampledAt < 20_000)
+        (d.connectionState === 'unknown' && fresh) ||
+        (d.connectionState === 'disconnected' && state.probeMode === 'ssh-stream' && fresh)
 
       if (effectivelyConnected) onlineCount += 1
+
+      const effectiveMetrics = stale ? null : state.metrics
+      const effectiveProbeMode: ProbeMode = stale
+        ? effectivelyConnected
+          ? 'error'
+          : 'idle'
+        : state.probeMode
+      const effectiveNote = stale
+        ? state.note ?? 'Metrics stale — awaiting fresh sample'
+        : state.note
 
       hosts.push({
         id: d.id,
         name: d.name,
         kind: d.kind,
         connectionState: effectivelyConnected ? 'connected' : 'disconnected',
-        probeMode: state.probeMode,
-        note: state.note,
+        probeMode: effectiveProbeMode,
+        note: effectiveNote,
         sampledAt: state.sampledAt,
-        metrics: state.metrics,
+        metrics: effectiveMetrics,
         history: state.history,
         hasSshTarget: Boolean(d.sshSpec),
         environmentId: d.environmentId
@@ -134,7 +155,7 @@ export default async function activate(orca: OrcaWorkerApi): Promise<void> {
     }
 
     return {
-      updatedAt: Date.now(),
+      updatedAt: nowMs,
       onlineCount,
       totalCount: hosts.length,
       hosts,
@@ -166,7 +187,7 @@ export default async function activate(orca: OrcaWorkerApi): Promise<void> {
       pushScheduled = null
       if (stopped) return
       const snapshot = buildSnapshot()
-      orca.panels.post('monitor.snapshot', snapshot)
+      orca.panels.post('monitor.snapshot', fitSnapshotWithinLimit(snapshot))
       void syncStatusBar(snapshot)
     }, 120)
   }
@@ -189,7 +210,10 @@ export default async function activate(orca: OrcaWorkerApi): Promise<void> {
 
     const shouldProbeSsh =
       Boolean(d.sshSpec) &&
-      (d.connectionState === 'connected' || settings.probeDisconnectedSsh || state.manualProbeActive)
+      (d.connectionState === 'connected' ||
+        d.connectionState === 'unknown' ||
+        settings.probeDisconnectedSsh ||
+        state.manualProbeActive)
 
     if (!shouldProbeSsh) {
       stopStream(state)
@@ -197,6 +221,7 @@ export default async function activate(orca: OrcaWorkerApi): Promise<void> {
         state.probeMode = 'idle'
         state.note = null
         state.sshFailed = false
+        state.metrics = null
       }
       return
     }
@@ -217,17 +242,42 @@ export default async function activate(orca: OrcaWorkerApi): Promise<void> {
         state.probeMode = 'ssh-stream'
         state.note = null
         state.sshFailed = false
+        state.manualProbeFailures = 0
         appendHistory(state, metrics, sampledAt)
         scheduleBroadcast()
       },
-      onError: (reason) => {
+      onError: (reason, permanentAuthFailure) => {
         if (stopped) return
         state.sshFailed = true
+        const now = Date.now()
+        const fresh = isSampleFresh(state.sampledAt, settings.pollIntervalSec, now)
+
+        // Stop one-shot manual probes on disconnected hosts after auth failure or repeated failures.
+        if (state.manualProbeActive && d.connectionState === 'disconnected') {
+          state.manualProbeFailures += 1
+          if (permanentAuthFailure || state.manualProbeFailures >= 2) {
+            state.manualProbeActive = false
+            state.manualProbeFailures = 0
+            stopStream(state)
+            state.probeMode = 'idle'
+            state.metrics = null
+            state.note = null
+            scheduleBroadcast()
+            return
+          }
+        }
+
         if (d.environmentId) {
           // Immediately trigger Orca diagnostics fallback for paired Remote Servers.
+          if (!fresh) {
+            state.metrics = null
+          }
           state.note = null
           void pollSingleFallback(state)
         } else {
+          if (!fresh) {
+            state.metrics = null
+          }
           state.probeMode = 'error'
           state.note = reason
         }
@@ -244,37 +294,41 @@ export default async function activate(orca: OrcaWorkerApi): Promise<void> {
     const envId = state.discovered.environmentId
     if (!envId || stopped) return
 
+    const sshPriorityMs = getSshPriorityMs(settings.pollIntervalSec)
     // Guard against overwriting an active SSH stream with fallback data.
     if (
       state.probeMode === 'ssh-stream' &&
       !state.sshFailed &&
-      state.sampledAt &&
-      Date.now() - state.sampledAt < 10_000
+      state.sampledAt !== null &&
+      Date.now() - state.sampledAt < sshPriorityMs
     ) {
       return
     }
 
     const res = await probeViaOrcaDiagnostics(envId)
     if (stopped) return
+    const now = Date.now()
     if (
       state.probeMode === 'ssh-stream' &&
       !state.sshFailed &&
-      state.sampledAt &&
-      Date.now() - state.sampledAt < 10_000
+      state.sampledAt !== null &&
+      now - state.sampledAt < sshPriorityMs
     ) {
       return
     }
+
     if (res.ok) {
-      const sampledAt = Date.now()
       state.metrics = res.metrics
-      state.sampledAt = sampledAt
+      state.sampledAt = now
       state.probeMode = 'orca-fallback'
       state.note = null
-      appendHistory(state, res.metrics, sampledAt)
+      appendHistory(state, res.metrics, now)
       scheduleBroadcast()
-    } else if (!state.metrics) {
-      state.probeMode = 'error'
-      state.note = res.message
+    } else if (!isSampleFresh(state.sampledAt, settings.pollIntervalSec, now)) {
+      // Transition out of stale metrics when diagnostics also fail.
+      state.metrics = null
+      state.probeMode = state.discovered.connectionState === 'unknown' ? 'idle' : 'error'
+      state.note = state.discovered.connectionState === 'unknown' ? null : res.message
       scheduleBroadcast()
     }
   }
@@ -283,34 +337,51 @@ export default async function activate(orca: OrcaWorkerApi): Promise<void> {
     if (stopped || polling) return
     polling = true
     try {
+      const now = Date.now()
       const tasks: Promise<void>[] = []
+      let stateChanged = false
 
       for (const state of hostStates.values()) {
         const d = state.discovered
+
+        // Sweep stale samples so stopped streams never leave frozen percentages in UI or status bar.
+        if (state.metrics !== null && !isSampleFresh(state.sampledAt, settings.pollIntervalSec, now)) {
+          state.metrics = null
+          state.probeMode = d.connectionState === 'disconnected' && !state.manualProbeActive ? 'idle' : 'error'
+          state.note = state.note ?? 'Metrics stale — awaiting fresh sample'
+          stateChanged = true
+        }
+
         if (d.kind === 'local') {
           tasks.push(
             localCollector
               .sample()
               .then((metrics) => {
                 if (stopped) return
-                const now = Date.now()
+                const sampledAt = Date.now()
                 state.metrics = metrics
-                state.sampledAt = now
+                state.sampledAt = sampledAt
                 state.probeMode = 'local'
                 state.note = null
-                appendHistory(state, metrics, now)
+                appendHistory(state, metrics, sampledAt)
               })
               .catch(() => {})
           )
           continue
         }
 
-        if (d.connectionState !== 'connected') continue
+        // Probe both explicitly connected and unknown-state paired Remote Servers.
+        if (d.connectionState === 'disconnected' && !state.manualProbeActive) continue
+
+        const sshPriorityMs = getSshPriorityMs(settings.pollIntervalSec)
         const needsFallback =
           Boolean(d.environmentId) &&
           (!d.sshSpec ||
             state.sshFailed ||
-            (state.probeMode !== 'ssh-stream' && (!state.sampledAt || Date.now() - state.sampledAt > 5_000)))
+            (state.probeMode !== 'ssh-stream' &&
+              (state.sampledAt === null || now - state.sampledAt >= settings.pollIntervalSec * 1000)) ||
+            (state.probeMode === 'ssh-stream' &&
+              (state.sampledAt === null || now - state.sampledAt >= sshPriorityMs)))
         if (needsFallback) {
           tasks.push(pollSingleFallback(state))
         }
@@ -318,6 +389,9 @@ export default async function activate(orca: OrcaWorkerApi): Promise<void> {
 
       if (tasks.length > 0) {
         await Promise.all(tasks)
+        stateChanged = true
+      }
+      if (stateChanged) {
         scheduleBroadcast()
       }
     } finally {
@@ -362,7 +436,16 @@ export default async function activate(orca: OrcaWorkerApi): Promise<void> {
         for (const item of discovered) {
           const existing = hostStates.get(item.id)
           if (existing) {
+            const prevState = existing.discovered.connectionState
             existing.discovered = item
+            // Clear manual probe once Orca explicitly connects or later disconnects the host.
+            if (
+              item.connectionState === 'connected' ||
+              (prevState === 'connected' && item.connectionState === 'disconnected')
+            ) {
+              existing.manualProbeActive = false
+              existing.manualProbeFailures = 0
+            }
             reordered.set(item.id, existing)
           } else {
             reordered.set(item.id, {
@@ -375,7 +458,8 @@ export default async function activate(orca: OrcaWorkerApi): Promise<void> {
               stream: null,
               streamFingerprint: '',
               sshFailed: false,
-              manualProbeActive: false
+              manualProbeActive: false,
+              manualProbeFailures: 0
             })
           }
         }
@@ -397,6 +481,19 @@ export default async function activate(orca: OrcaWorkerApi): Promise<void> {
     return discoveryPromise
   }
 
+  async function performRefresh(targetHostId?: string): Promise<FleetSnapshot> {
+    await loadSettings()
+    await refreshDiscovery()
+    for (const state of hostStates.values()) {
+      if (targetHostId && state.discovered.id !== targetHostId) continue
+      if (state.stream) {
+        state.stream.restartNow()
+      }
+    }
+    await pollFallbacksAndLocal()
+    return fitSnapshotWithinLimit(buildSnapshot())
+  }
+
   async function handleSettingsChanged(): Promise<void> {
     const changed = await loadSettings()
     if (!changed || stopped) return
@@ -416,23 +513,13 @@ export default async function activate(orca: OrcaWorkerApi): Promise<void> {
       } else if (hostStates.size === 0) {
         await refreshDiscovery()
       }
-      return buildSnapshot()
+      return fitSnapshotWithinLimit(buildSnapshot())
     })
   )
 
   disposables.push(
     orca.panels.handle('monitor.refreshNow', async (input) => {
-      await loadSettings()
-      await refreshDiscovery()
-      const targetId = input?.hostId
-      for (const state of hostStates.values()) {
-        if (targetId && state.discovered.id !== targetId) continue
-        if (state.stream) {
-          state.stream.restartNow()
-        }
-      }
-      await pollFallbacksAndLocal()
-      return buildSnapshot()
+      return performRefresh(input?.hostId)
     })
   )
 
@@ -441,16 +528,17 @@ export default async function activate(orca: OrcaWorkerApi): Promise<void> {
       const state = hostStates.get(hostId)
       if (state) {
         state.manualProbeActive = true
+        state.manualProbeFailures = 0
         ensureHostProbing(state)
         if (state.discovered.environmentId && !state.discovered.sshSpec) {
           await pollSingleFallback(state)
         }
       }
-      return buildSnapshot()
+      return fitSnapshotWithinLimit(buildSnapshot())
     })
   )
 
-  // Register commands.
+  // Register commands (both entrypoints run the exact same refresh behavior).
   disposables.push(
     orca.commands.register('open-monitor', async () => {
       await openMonitorPanel()
@@ -459,9 +547,7 @@ export default async function activate(orca: OrcaWorkerApi): Promise<void> {
 
   disposables.push(
     orca.commands.register('refresh-now', async () => {
-      await loadSettings()
-      await refreshDiscovery()
-      await pollFallbacksAndLocal()
+      await performRefresh()
     })
   )
 

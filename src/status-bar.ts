@@ -61,7 +61,11 @@ export function buildStatusBarSummary(
   const hostPeak = maxPercentForHost(current)
   const localPeak = localHost ? maxPercentForHost(localHost) : 0
   const tone: StatusBarTone =
-    hostPeak >= 88 || localPeak >= 92 ? 'danger' : hostPeak >= 72 ? 'warning' : 'neutral'
+    hostPeak >= 88 || localPeak >= 92
+      ? 'danger'
+      : hostPeak >= 72 || current.probeMode === 'error'
+        ? 'warning'
+        : 'neutral'
 
   const cpu = roundInt(current.metrics?.cpu?.percent)
   const mem = roundInt(current.metrics?.memory?.usedPercent)

@@ -4,6 +4,7 @@ import path from 'node:path'
 import { buildOrcaVerifiedKnownHostsFile, type SshConnectionSpec } from './host-discovery.ts'
 import { computeMetricsFromSamples, parseRawProbeBlock, type RawProbeSample } from './metrics-parser.ts'
 import type { HostMetrics } from './protocol.ts'
+import { getSampleStaleMs } from './snapshot-utils.ts'
 
 const SAMPLE_START = '---RHM_SAMPLE_START---'
 const SAMPLE_END = '---RHM_SAMPLE_END---'
@@ -33,11 +34,11 @@ export function buildRemoteProbeScript(intervalSec: number): string {
     'echo "TS=$(date +%s 2>/dev/null || echo 0)"',
     'echo "CORES=$(sysctl -n hw.ncpu 2>/dev/null || echo 1)"',
     'echo "LOAD=$(sysctl -n vm.loadavg 2>/dev/null || echo 0 0 0)"',
-    'BT=$(sysctl -n kern.boottime 2>/dev/null | sed -n "s/.*sec = \\([0-9]*\\).*/\\1/p"); NOW=$(date +%s 2>/dev/null); if [ -n "$BT" ] && [ -n "$NOW" ]; then echo "UPTIME=$((NOW - BT))"; fi',
+    'BT=$(sysctl -n kern.boottime 2>/dev/null | sed -n "s/.*{ *sec = \\([0-9]*\\).*/\\1/p"); NOW=$(date +%s 2>/dev/null); if [ -n "$BT" ] && [ -n "$NOW" ]; then echo "UPTIME=$((NOW - BT))"; fi',
     'echo "MEM_TOTAL_BYTES=$(sysctl -n hw.memsize 2>/dev/null || echo 0)"',
     'echo "VMSTAT_START"; vm_stat 2>/dev/null; echo "VMSTAT_END"',
     'echo "DISK_START"; df -Pk 2>/dev/null; echo "DISK_END"',
-    'echo "NET_START"; netstat -ibn 2>/dev/null; echo "NET_END"'
+    'echo "NET_START"; netstat -ibn 2>/dev/null | awk "NR==1 || /<Link#/"; echo "NET_END"'
   ].join('; ')
 
   const linuxBranch = [
@@ -151,6 +152,7 @@ export class SshHostStream {
   private prevRaw: RawProbeSample | null = null
   private disposed = false
   private reconnectTimer: ReturnType<typeof setTimeout> | null = null
+  private watchdogTimer: ReturnType<typeof setTimeout> | null = null
   private backoffMs = 2_000
 
   private readonly spec: SshConnectionSpec
@@ -198,7 +200,27 @@ export class SshHostStream {
     }
   }
 
+  private clearWatchdogTimer(): void {
+    if (this.watchdogTimer) {
+      clearTimeout(this.watchdogTimer)
+      this.watchdogTimer = null
+    }
+  }
+
+  private armWatchdog(proc: ChildProcessWithoutNullStreams): void {
+    this.clearWatchdogTimer()
+    const timeoutMs = getSampleStaleMs(this.intervalSec)
+    this.watchdogTimer = setTimeout(() => {
+      this.watchdogTimer = null
+      if (this.disposed || this.child !== proc) return
+      this.killChild()
+      this.callbacks.onError('SSH stream stalled (no samples received)', false)
+      this.scheduleReconnect()
+    }, timeoutMs)
+  }
+
   private killChild(): void {
+    this.clearWatchdogTimer()
     if (!this.child) return
     const proc = this.child
     this.child = null
@@ -257,6 +279,7 @@ export class SshHostStream {
 
     this.child = proc
     proc.stdin.end()
+    this.armWatchdog(proc)
 
     proc.stdout.setEncoding('utf8')
     proc.stdout.on('data', (chunk: string) => {
@@ -323,6 +346,7 @@ export class SshHostStream {
       const metrics = computeMetricsFromSamples(raw, this.prevRaw)
       this.prevRaw = raw
       this.backoffMs = 2_000
+      this.armWatchdog(proc)
 
       // Emit the first sample immediately (instant RAM & Disk); 0.5s later the second updates exact CPU & Net.
       this.callbacks.onSample(metrics, wallNow)

@@ -4,7 +4,7 @@
   "execution": "trusted-worker",
   "id": "remote-host-monitor",
   "name": "Remote Host Monitor",
-  "version": "0.1.1",
+  "version": "0.1.2",
   "description": "Live CPU, memory, disk, and network monitoring for local and remote SSH servers in Orca.",
   "license": "MIT",
   "author": {

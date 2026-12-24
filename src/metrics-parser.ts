@@ -259,7 +259,7 @@ export function parseDfOutput(lines: readonly string[]): DiskMetric | null {
     usedBytes: primary.usedBytes,
     totalBytes: primary.totalBytes,
     usedPercent: primary.usedPercent,
-    mounts
+    mounts: mounts.slice(0, 6)
   }
 }
 
