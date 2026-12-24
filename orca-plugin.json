@@ -4,7 +4,7 @@
   "execution": "trusted-worker",
   "id": "remote-host-monitor",
   "name": "Remote Host Monitor",
-  "version": "0.1.4",
+  "version": "0.1.5",
   "description": "Real-time CPU, memory, disk, and network monitoring for your local machine and every Remote Server or SSH host in Orca. Features a rotating status bar indicator, click-to-toggle sidebar panel, sparklines, and zero remote agent installs.",
   "license": "MIT",
   "author": {

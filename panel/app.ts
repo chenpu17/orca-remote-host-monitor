@@ -3,6 +3,7 @@ import type { FleetSnapshot, HostHistoryPoint, HostSnapshot } from '../src/proto
 type ViewMode = 'bars' | 'rings'
 
 const VIEW_MODE_KEY = 'rhm.viewMode'
+const GITHUB_REPO_URL = 'https://github.com/chenpu17/orca-remote-host-monitor'
 const RING_RADIUS = 17
 const RING_CIRC = 2 * Math.PI * RING_RADIUS
 
@@ -39,7 +40,9 @@ const copy = isZh
         '当前通过 Orca 诊断通道采集（仅含 CPU 与内存）。为该主机配置 SSH 公钥免密登录（如 ssh-copy-id）后，将自动展示磁盘与网络。',
       emptyTitle: '未发现远程主机',
       emptyDesc: '在 Orca 中连接远程服务器或配置 SSH 主机后，这里会自动展示实时资源占用。',
-      errorTitle: '暂时无法获取主机状态'
+      errorTitle: '暂时无法获取主机状态',
+      starLabel: '点星支持',
+      starTitle: '在 GitHub 上给本项目点个 Star'
     }
   : {
       title: 'Remote Hosts',
@@ -71,7 +74,9 @@ const copy = isZh
         'Using Orca diagnostics fallback (CPU & Memory only). Configure SSH key auth (e.g. ssh-copy-id) to enable live Disk & Network.',
       emptyTitle: 'No remote hosts found',
       emptyDesc: 'Connect a Remote Server or SSH host in Orca to observe live CPU, memory, disk, and network.',
-      errorTitle: 'Unable to load host status'
+      errorTitle: 'Unable to load host status',
+      starLabel: 'Star',
+      starTitle: 'Star chenpu17/orca-remote-host-monitor on GitHub'
     }
 
 let viewMode: ViewMode = loadLocalFallbackViewMode()
@@ -676,6 +681,23 @@ function updateToolbarState(): void {
     refreshBtn.setAttribute('aria-label', copy.refreshTitle)
     refreshBtn.setAttribute('data-spinning', String(refreshing))
   }
+  const starBtn = document.getElementById('btn-github-star')
+  const starLabel = document.getElementById('github-star-label')
+  if (starBtn) {
+    starBtn.setAttribute('title', copy.starTitle)
+    starBtn.setAttribute('aria-label', copy.starTitle)
+  }
+  if (starLabel) {
+    starLabel.textContent = copy.starLabel
+  }
+}
+
+function openGitHubRepo(): void {
+  if (orca.shell?.openExternal) {
+    void orca.shell.openExternal(GITHUB_REPO_URL).catch(() => {})
+    return
+  }
+  window.open(GITHUB_REPO_URL, '_blank', 'noopener,noreferrer')
 }
 
 async function triggerRefresh(): Promise<void> {
@@ -698,6 +720,7 @@ function bindEvents(): void {
   document.getElementById('btn-mode-bars')?.addEventListener('click', () => saveViewMode('bars'))
   document.getElementById('btn-mode-rings')?.addEventListener('click', () => saveViewMode('rings'))
   document.getElementById('btn-refresh')?.addEventListener('click', () => void triggerRefresh())
+  document.getElementById('btn-github-star')?.addEventListener('click', () => openGitHubRepo())
 
   document.getElementById('content')?.addEventListener('click', (event) => {
     const target = (event.target as HTMLElement | null)?.closest<HTMLElement>('[data-action]')

@@ -903,6 +903,82 @@ body {
   }
 }
 
+/* ─── Subtle Footer (GitHub Star Link) ────────────────────────────────────── */
+
+.panel-footer {
+  flex-shrink: 0;
+  border-top: 1px solid var(--hairline);
+  padding: 5px 10px;
+  background: var(--surface-canvas);
+}
+
+.github-link {
+  width: 100%;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 3px 4px;
+  border: 0;
+  border-radius: var(--radius-sm);
+  background: transparent;
+  color: var(--fg-tertiary);
+  font: inherit;
+  font-size: 11px;
+  cursor: pointer;
+  transition: color 140ms ease, background-color 140ms ease;
+}
+
+.github-link:hover {
+  color: var(--fg-primary);
+  background: var(--surface-pill);
+}
+
+.github-link-left {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+
+.github-mark {
+  flex-shrink: 0;
+  opacity: 0.78;
+}
+
+.github-repo {
+  font-family: var(--font-mono);
+  font-size: 10.5px;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.github-star-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 1px 6px;
+  border-radius: 999px;
+  border: 1px solid var(--hairline);
+  background: var(--surface-card);
+  color: var(--fg-secondary);
+  font-size: 10.5px;
+  font-weight: 500;
+  flex-shrink: 0;
+  transition: border-color 140ms ease, color 140ms ease, background-color 140ms ease;
+}
+
+.github-link:hover .github-star-pill {
+  border-color: color-mix(in srgb, var(--bar-warn) 55%, var(--hairline));
+  color: var(--fg-primary);
+}
+
+.github-link:hover .github-star-icon {
+  color: var(--bar-warn);
+  fill: var(--bar-warn);
+}
+
 @media (prefers-reduced-motion: reduce) {
   .bar-fill,
   .ring-arc,
