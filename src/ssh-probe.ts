@@ -27,15 +27,9 @@ function escapeOpenSshOptionPath(filePath: string): string {
  * and safe even if the remote user's login shell is csh/tcsh (no embedded newlines).
  * Emits a fast initial pair (0.5s apart) so real CPU % and network B/s appear immediately.
  */
-function buildRemoteProbeScript(intervalSec: number): string {
+export function buildRemoteProbeScript(intervalSec: number): string {
   const interval = Math.max(2, Math.min(60, Math.floor(intervalSec)))
-  const parts = [
-    'LC_ALL=C; export LC_ALL',
-    'OS=$(uname -s 2>/dev/null || echo Linux)',
-    'emit() {',
-    `echo "${SAMPLE_START}"`,
-    'echo "OS=$OS"',
-    'if [ "$OS" = "Darwin" ]; then',
+  const darwinBranch = [
     'echo "TS=$(date +%s 2>/dev/null || echo 0)"',
     'echo "CORES=$(sysctl -n hw.ncpu 2>/dev/null || echo 1)"',
     'echo "LOAD=$(sysctl -n vm.loadavg 2>/dev/null || echo 0 0 0)"',
@@ -43,8 +37,10 @@ function buildRemoteProbeScript(intervalSec: number): string {
     'echo "MEM_TOTAL_BYTES=$(sysctl -n hw.memsize 2>/dev/null || echo 0)"',
     'echo "VMSTAT_START"; vm_stat 2>/dev/null; echo "VMSTAT_END"',
     'echo "DISK_START"; df -Pk 2>/dev/null; echo "DISK_END"',
-    'echo "NET_START"; netstat -ibn 2>/dev/null; echo "NET_END"',
-    'else',
+    'echo "NET_START"; netstat -ibn 2>/dev/null; echo "NET_END"'
+  ].join('; ')
+
+  const linuxBranch = [
     'CORES=$(nproc 2>/dev/null || grep -c "^processor" /proc/cpuinfo 2>/dev/null || echo 1)',
     'echo "CORES=$CORES"',
     'if [ -r /proc/uptime ]; then UP=$(cat /proc/uptime); echo "UPTIME=$UP"; echo "TS=${UP%% *}"; fi',
@@ -52,15 +48,25 @@ function buildRemoteProbeScript(intervalSec: number): string {
     'if [ -r /proc/loadavg ]; then echo "LOAD=$(cat /proc/loadavg)"; fi',
     'echo "MEM_START"; if [ -r /proc/meminfo ]; then grep -E "^(MemTotal|MemFree|MemAvailable|Buffers|Cached|SReclaimable|SwapTotal|SwapFree):" /proc/meminfo; fi; echo "MEM_END"',
     'echo "DISK_START"; df -Pk 2>/dev/null; echo "DISK_END"',
-    'echo "NET_START"; if [ -r /proc/net/dev ]; then cat /proc/net/dev; fi; echo "NET_END"',
-    'fi',
-    `echo "${SAMPLE_END}"`,
-    '}',
+    'echo "NET_START"; if [ -r /proc/net/dev ]; then cat /proc/net/dev; fi; echo "NET_END"'
+  ].join('; ')
+
+  const emitBody = [
+    `echo "${SAMPLE_START}"`,
+    'echo "OS=$OS"',
+    `if [ "$OS" = "Darwin" ]; then ${darwinBranch}; else ${linuxBranch}; fi`,
+    `echo "${SAMPLE_END}"`
+  ].join('; ')
+
+  return [
+    'LC_ALL=C',
+    'export LC_ALL',
+    'OS=$(uname -s 2>/dev/null || echo Linux)',
+    `emit() { ${emitBody}; }`,
     'emit',
-    'sleep 0.5 2>/dev/null || sleep 1',
+    '(sleep 0.5 2>/dev/null || sleep 1)',
     `while true; do emit; sleep ${interval}; done`
-  ]
-  return parts.join('; ')
+  ].join('; ')
 }
 
 export function buildSshArgs(spec: SshConnectionSpec, remoteScript: string): string[] {

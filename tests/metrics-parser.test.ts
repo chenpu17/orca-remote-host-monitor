@@ -1,3 +1,4 @@
+import { execFileSync } from 'node:child_process'
 import { assert, test } from 'orca/testing'
 import {
   computeMetricsFromSamples,
@@ -9,7 +10,7 @@ import {
   parseRawProbeBlock
 } from '../src/metrics-parser'
 import { parseSshOverrides } from '../src/host-discovery'
-import { buildSshArgs } from '../src/ssh-probe'
+import { buildRemoteProbeScript, buildSshArgs } from '../src/ssh-probe'
 import { buildStatusBarSummary } from '../src/status-bar'
 import type { FleetSnapshot } from '../src/protocol'
 
@@ -162,6 +163,12 @@ test('hardens SSH overrides, SSH args, and status bar summary formatting', () =>
   assert.throws(() =>
     buildSshArgs({ useConfigHostDirectly: false, host: '-evil', port: 22 }, 'echo ok')
   )
+
+  if (process.platform !== 'win32') {
+    const script = buildRemoteProbeScript(3)
+    assert.ok(!script.includes('\n'))
+    execFileSync('/bin/sh', ['-n', '-c', script], { stdio: 'pipe' })
+  }
 
   const snapshot: FleetSnapshot = {
     updatedAt: Date.now(),
