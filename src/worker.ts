@@ -67,6 +67,10 @@ export default async function activate(orca: OrcaWorkerApi): Promise<void> {
   let polling = false
   let lastStatusBarJson = ''
   let statusBarHostIndex = 0
+  let panelPossiblyOpen = false
+  let toggleInFlight = false
+  let pingSeq = 0
+  const pendingPings = new Map<string, (open: boolean) => void>()
 
   async function loadSettings(): Promise<boolean> {
     try {
@@ -505,15 +509,50 @@ export default async function activate(orca: OrcaWorkerApi): Promise<void> {
     void pollFallbacksAndLocal()
   }
 
+  function isPanelCurrentlyOpen(): Promise<boolean> {
+    if (!panelPossiblyOpen || stopped) return Promise.resolve(false)
+    const nonce = `p-${++pingSeq}-${Date.now()}`
+    return new Promise((resolve) => {
+      const timer = setTimeout(() => {
+        pendingPings.delete(nonce)
+        panelPossiblyOpen = false
+        resolve(false)
+      }, 180)
+      pendingPings.set(nonce, (open: boolean) => {
+        clearTimeout(timer)
+        pendingPings.delete(nonce)
+        resolve(open)
+      })
+      orca.panels.post('monitor.ping', { nonce })
+    })
+  }
+
   // Register panel request handlers.
   disposables.push(
     orca.panels.handle('monitor.getSnapshot', async () => {
+      panelPossiblyOpen = true
       if (discoveryPromise) {
         await discoveryPromise
       } else if (hostStates.size === 0) {
         await refreshDiscovery()
       }
       return fitSnapshotWithinLimit(buildSnapshot())
+    })
+  )
+
+  disposables.push(
+    orca.panels.handle('monitor.pong', async ({ nonce }) => {
+      panelPossiblyOpen = true
+      const done = pendingPings.get(nonce)
+      if (done) done(true)
+      return { ok: true as const }
+    })
+  )
+
+  disposables.push(
+    orca.panels.handle('monitor.panelClosed', async () => {
+      panelPossiblyOpen = false
+      return { ok: true as const }
     })
   )
 
@@ -538,10 +577,23 @@ export default async function activate(orca: OrcaWorkerApi): Promise<void> {
     })
   )
 
-  // Register commands (both entrypoints run the exact same refresh behavior).
+  // Register commands (status bar click toggles open/close cleanly).
   disposables.push(
     orca.commands.register('open-monitor', async () => {
-      await openMonitorPanel()
+      if (toggleInFlight) return
+      toggleInFlight = true
+      try {
+        const openNow = await isPanelCurrentlyOpen()
+        if (openNow && orca.host.has('commands.run')) {
+          await orca.host.call('commands.run', { action: 'sidebar.right.toggle' })
+          panelPossiblyOpen = false
+          return
+        }
+        await openMonitorPanel()
+        panelPossiblyOpen = true
+      } finally {
+        toggleInFlight = false
+      }
     })
   )
 
@@ -589,6 +641,10 @@ export default async function activate(orca: OrcaWorkerApi): Promise<void> {
     if (discoveryTimer) clearInterval(discoveryTimer)
     if (pollTimer) clearTimeout(pollTimer)
     if (statusBarRotateTimer) clearInterval(statusBarRotateTimer)
+    for (const done of pendingPings.values()) {
+      done(false)
+    }
+    pendingPings.clear()
     for (const d of disposables) {
       try {
         d.dispose()

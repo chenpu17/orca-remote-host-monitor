@@ -114,9 +114,18 @@ declare module 'orca' {
       input: { hostId: string }
       output: FleetSnapshot
     }
+    'monitor.pong': {
+      input: { nonce: string }
+      output: { ok: true }
+    }
+    'monitor.panelClosed': {
+      input?: Record<string, never>
+      output: { ok: true }
+    }
   }
 
   interface PluginPanelEvents {
     'monitor.snapshot': FleetSnapshot
+    'monitor.ping': { nonce: string }
   }
 }

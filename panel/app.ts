@@ -734,6 +734,16 @@ function bindEvents(): void {
     latestSnapshot = snapshot
     renderSnapshot(snapshot)
   })
+
+  orca.plugin.on('monitor.ping', ({ nonce }) => {
+    if (document.visibilityState !== 'hidden') {
+      void orca.plugin.request('monitor.pong', { nonce }, { timeoutMs: 2_000 }).catch(() => {})
+    }
+  })
+
+  window.addEventListener('pagehide', () => {
+    void orca.plugin.request('monitor.panelClosed', {}, { timeoutMs: 1_000 }).catch(() => {})
+  })
 }
 
 async function boot(): Promise<void> {
