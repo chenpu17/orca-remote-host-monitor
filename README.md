@@ -2,6 +2,8 @@
 
 Live **CPU, Memory, Disk, and Network** observability for your local machine and every Remote Server / SSH host in [Orca](https://orca.dev), styled to match Orca's native light and dark themes.
 
+![Remote Host Monitor in Orca](./assets/cover.png)
+
 ## Install
 
 ```sh
@@ -10,11 +12,19 @@ orca plugin install chenpu17/orca-remote-host-monitor
 
 ## Features
 
-- **Compact rotating status bar**: Displays local `CPU%·MEM%` alongside a rotating remote host summary (`17%·75% | 3·1 10%·30%`), with a numbered hover tooltip and 1-click access to the sidebar panel.
-- **Zero remote installation**: Streams lightweight `/proc` + `df` samples over a single persistent `ssh` connection per connected host (~0.5–2 KB/sample), honoring Orca's verified `ssh-host-keys.json`.
+- **Compact rotating status bar**: Displays local `CPU%·MEM%` alongside a rotating remote host summary (`18%·62% | 3·1 34%·58%`), with a numbered hover tooltip and **click-to-toggle** right sidebar access.
+- **Zero remote installation**: Streams lightweight `/proc` + `df` samples over a single persistent `ssh` connection per connected host, honoring Orca's verified `ssh-host-keys.json`.
 - **Graceful Orca fallback**: Automatically discovers both paired **Remote Servers** and **SSH Hosts** configured in Orca. When SSH key auth is not yet configured for a paired Remote Server, falls back cleanly to Orca's built-in diagnostics channel (CPU & Memory) until SSH key auth is enabled.
 - **Compact progress-bar cards + 1-click ring view**: Aligned `CPU`, `MEM`, `DSK` bars with capacity details and live `NET ↓ / ↑` throughput. Click any host card to expand disk mounts, load average, uptime, and recent CPU/MEM sparkline.
 - **Native light/dark & bilingual UI**: Automatically follows Orca's theme tokens (`--orca-*`) and locale (English / 简体中文).
+
+## Screenshots
+
+| Deep Diagnostics & Sparklines | Ring Gauge Mode & Status Bar |
+| --- | --- |
+| ![Deep Diagnostics & Sparklines](./assets/screenshot-details.png) | ![Ring Gauge Mode & Status Bar](./assets/screenshot-rings.png) |
+
+![Native Light Mode & Bilingual UI](./assets/screenshot-light.png)
 
 ## Development
 

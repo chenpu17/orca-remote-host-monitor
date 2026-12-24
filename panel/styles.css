@@ -243,6 +243,7 @@ body {
 /* ─── Host Card ───────────────────────────────────────────────────────────── */
 
 .host-card {
+  flex-shrink: 0;
   background: var(--surface-card);
   border: 1px solid var(--hairline);
   border-radius: var(--radius-card);
@@ -763,6 +764,7 @@ body {
 /* ─── Offline Section Disclosure (Fold arrow leads heading per STYLEGUIDE) ── */
 
 .offline-section {
+  flex-shrink: 0;
   margin-top: 2px;
   display: flex;
   flex-direction: column;
