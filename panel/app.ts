@@ -37,7 +37,10 @@ const copy = isZh
       uptimeLabel: '运行时长',
       diskMounts: '磁盘分区',
       historyLabel: '近期趋势',
-      estSuffix: ' 估算',
+      estimatedCpu: '≈CPU 表示按一分钟负载和核数估算的使用率。',
+      stale: '已过期',
+      paused: '监控数据已过期，等待恢复更新。',
+      degraded: '暂时无法获取远程主机列表，正在重试。',
       coresShort: (n: number) => `${n}核`,
       cpuTip: (n: number, est: boolean) => `${n} 核${est ? '（按负载估算）' : ''}`,
       fallbackBadge: '仅 CPU/内存',
@@ -78,7 +81,10 @@ const copy = isZh
       uptimeLabel: 'Uptime',
       diskMounts: 'Disk Mounts',
       historyLabel: 'Recent Trend',
-      estSuffix: ' est',
+      estimatedCpu: '≈CPU is estimated from the one-minute load and core count.',
+      stale: 'Stale',
+      paused: 'Data is stale. Waiting for updates.',
+      degraded: 'Remote host list unavailable. Retrying…',
       coresShort: (n: number) => `${n}c`,
       cpuTip: (n: number, est: boolean) => `${n} cores${est ? ' (estimated from load)' : ''}`,
       fallbackBadge: 'Basic',
@@ -107,6 +113,7 @@ const expandedHosts = new Set<string>()
 let offlineExpanded = false
 let refreshing = false
 let lastStructureKey = ''
+let nextExpiry = Infinity
 
 function loadLocalFallbackViewMode(): ViewMode {
   try {
@@ -316,7 +323,7 @@ function renderHostDetails(host: HostSnapshot): string {
           .map((v) => v.toFixed(2))
           .join(' / ')
       : '—'
-  const coresText = m?.cpu?.cores ? `${m.cpu.cores}${m.cpu.estimated ? copy.estSuffix : ''}` : '—'
+  const coresText = m?.cpu?.cores ? String(m.cpu.cores) : '—'
   const memText = m?.memory
     ? `${formatBytes(m.memory.usedBytes)} / ${formatBytes(m.memory.totalBytes)}${
         m.memory.swapTotalBytes
@@ -400,6 +407,7 @@ function renderHostDetails(host: HostSnapshot): string {
           <span class="detail-v">${escapeHtml(uptimeText)}</span>
         </div>
       </div>
+      ${m?.cpu?.estimated ? `<div class="host-note">${copy.estimatedCpu}</div>` : ''}
       ${sparklineHtml}
       ${mountsHtml}
       ${noteText ? `<div class="host-note">${escapeHtml(noteText)}</div>` : ''}
@@ -425,7 +433,8 @@ function renderHostCard(host: HostSnapshot): string {
           ? `<span class="badge">${copy.badgeSsh}</span>`
           : ''
 
-  const freshness = host.sampledAt ? formatFreshness(host.sampledAt) : copy.waiting
+  const cpuLabel = m?.cpu?.estimated ? '≈CPU' : 'CPU'
+  const freshness = hostAge(host)
   const cpuMeta = m?.cpu?.cores ? copy.coresShort(m.cpu.cores) : ''
   const memMeta = m?.memory ? `${formatBytes(m.memory.usedBytes)}/${formatBytes(m.memory.totalBytes)}` : ''
   const dskMeta = m?.disk ? `${formatBytes(m.disk.usedBytes)}/${formatBytes(m.disk.totalBytes)}` : ''
@@ -439,7 +448,7 @@ function renderHostCard(host: HostSnapshot): string {
       ? `
         <div class="metrics-rings">
           <div class="rings-grid" data-cols="${isFallbackOnly ? '2' : '3'}">
-            ${renderRingCell('CPU', 'cpu', m?.cpu?.percent)}
+            ${renderRingCell(cpuLabel, 'cpu', m?.cpu?.percent)}
             ${renderRingCell('MEM', 'mem', m?.memory?.usedPercent)}
             ${isFallbackOnly ? '' : renderRingCell('DSK', 'dsk', m?.disk?.usedPercent)}
           </div>
@@ -448,7 +457,7 @@ function renderHostCard(host: HostSnapshot): string {
       `
       : `
         <div class="metrics-bars">
-          ${renderBarRow('CPU', 'cpu', m?.cpu?.percent, cpuMeta, cpuTip)}
+          ${renderBarRow(cpuLabel, 'cpu', m?.cpu?.percent, cpuMeta, cpuTip)}
           ${renderBarRow('MEM', 'mem', m?.memory?.usedPercent, memMeta, memTip)}
           ${
             isFallbackOnly
@@ -467,7 +476,7 @@ function renderHostCard(host: HostSnapshot): string {
           ${kindBadge}
         </div>
         <div class="host-head-right">
-          <span class="freshness-text">${escapeHtml(freshness)}</span>
+          <span class="freshness-text" data-sampled-at="${m ? host.sampledAt : 0}">${escapeHtml(freshness)}</span>
           <svg class="chevron" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round">
             <path d="M6 4l4 4-4 4" />
           </svg>
@@ -516,7 +525,7 @@ function computeStructureKey(onlineHosts: HostSnapshot[], offlineHosts: HostSnap
   const onlineKey = onlineHosts
     .map(
       (h) =>
-        `${h.id}:${h.name}:${h.kind}:${h.probeMode}:${isFallbackOnlyHost(h) ? 'fb' : 'full'}:${
+        `${h.id}:${h.name}:${h.kind}:${h.probeMode}:${h.metrics?.cpu?.estimated ? 1 : 0}:${isFallbackOnlyHost(h) ? 'fb' : 'full'}:${
           h.metrics?.network ? 'n' : '0'
         }:${expandedHosts.has(h.id) ? '1' : '0'}`
     )
@@ -595,7 +604,10 @@ function patchOnlineCardsInPlace(content: HTMLElement, onlineHosts: HostSnapshot
     if (dot) dot.dataset.tone = hostDotTone(host)
 
     const freshEl = card.querySelector<HTMLElement>('.freshness-text')
-    if (freshEl) freshEl.textContent = host.sampledAt ? formatFreshness(host.sampledAt) : copy.waiting
+    if (freshEl) {
+      freshEl.dataset.sampledAt = String(host.metrics ? host.sampledAt : 0)
+      freshEl.textContent = hostAge(host)
+    }
 
     const m = host.metrics
     const cpuMeta = m?.cpu?.cores ? copy.coresShort(m.cpu.cores) : ''
@@ -642,6 +654,25 @@ function patchOnlineCardsInPlace(content: HTMLElement, onlineHosts: HostSnapshot
   return true
 }
 
+function hostAge(host: HostSnapshot): string {
+  if (!host.sampledAt) return copy.waiting
+  return host.metrics ? formatFreshness(host.sampledAt) : copy.stale
+}
+
+function refreshAges(): void {
+  if (!latestSnapshot || document.hidden) return
+  if (Date.now() >= nextExpiry) {
+    renderSnapshot(latestSnapshot)
+    return
+  }
+  for (const label of document.querySelectorAll<HTMLElement>('.freshness-text')) {
+    const at = Number(label.dataset.sampledAt)
+    if (!at) continue
+    const text = formatFreshness(at)
+    if (text !== label.textContent) label.textContent = text
+  }
+}
+
 function acceptSnapshot(snapshot: FleetSnapshot | null): void {
   if (!snapshot) return
   if (latestSnapshot && snapshot.updatedAt < latestSnapshot.updatedAt) return
@@ -659,20 +690,39 @@ function renderSnapshot(snapshot: FleetSnapshot): void {
   const content = document.getElementById('content')
   if (!pill || !content) return
 
-  pill.textContent = copy.onlineSummary(snapshot.onlineCount, snapshot.totalCount)
+  const now = Date.now()
+  const staleAfter = snapshot.staleAfterMs ?? Math.max(15_000, (snapshot.settings.pollIntervalSec || 3) * 3000 + 5000)
+  const silent = now - snapshot.updatedAt > staleAfter
+  nextExpiry = silent ? Infinity : snapshot.updatedAt + staleAfter + 1
+  const warning = document.getElementById('monitor-warning')
+  if (warning) {
+    const text = silent ? copy.paused : snapshot.discoveryDegraded ? copy.degraded : ''
+    const visible = snapshot.hosts.length > 0 && Boolean(text)
+    if (warning.textContent !== text) warning.textContent = text
+    warning.hidden = !visible
+  }
+  pill.textContent = silent ? copy.stale : copy.onlineSummary(snapshot.onlineCount, snapshot.totalCount)
 
   if (snapshot.hosts.length === 0) {
     lastStructureKey = 'empty'
     content.innerHTML = `
       <div class="empty-state">
-        <p class="empty-title">${copy.emptyTitle}</p>
-        <p class="empty-desc">${copy.emptyDesc}</p>
+        <p class="empty-title">${snapshot.discoveryDegraded ? copy.errorTitle : copy.emptyTitle}</p>
+        <p class="empty-desc">${snapshot.discoveryDegraded ? copy.degraded : copy.emptyDesc}</p>
       </div>
     `
     return
   }
 
-  const onlineHosts = snapshot.hosts.filter((h) => h.connectionState === 'connected')
+  const onlineHosts = snapshot.hosts
+    .filter((h) => h.connectionState === 'connected')
+    .map((host): HostSnapshot => {
+      if (silent || (host.metrics && host.sampledAt && now - host.sampledAt > staleAfter)) {
+        return { ...host, metrics: null, probeMode: 'error', note: silent ? null : copy.paused }
+      }
+      if (host.metrics && host.sampledAt) nextExpiry = Math.min(nextExpiry, host.sampledAt + staleAfter + 1)
+      return host
+    })
   const offlineHosts = snapshot.hosts.filter((h) => h.connectionState !== 'connected')
   const nextStructureKey = computeStructureKey(onlineHosts, offlineHosts)
 
@@ -836,6 +886,8 @@ function bindEvents(): void {
       pendingChunkBatch = null
       const assembled: FleetSnapshot = {
         updatedAt: chunk.updatedAt,
+        staleAfterMs: chunk.staleAfterMs,
+        discoveryDegraded: chunk.discoveryDegraded,
         onlineCount: chunk.onlineCount,
         totalCount: chunk.totalCount,
         settings: chunk.settings,
@@ -851,7 +903,11 @@ function bindEvents(): void {
     }
   })
 
+  const ageTimer = window.setInterval(refreshAges, 1000)
+  document.addEventListener('visibilitychange', refreshAges)
   window.addEventListener('pagehide', () => {
+    window.clearInterval(ageTimer)
+    document.removeEventListener('visibilitychange', refreshAges)
     void orca.plugin.request('monitor.panelClosed', {}, { timeoutMs: 1_000 }).catch(() => {})
   })
 }

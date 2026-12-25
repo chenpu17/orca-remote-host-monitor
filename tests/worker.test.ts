@@ -130,6 +130,27 @@ test('disconnect clears an online stream error but rediscovery keeps an offline 
   }
 })
 
+test('disabling offline probing stops a live stream even when discovery and refresh fail', async () => {
+  if (process.platform === 'win32') return
+  setHosts({ a: false })
+  const settings = { showLocalMachine: false, probeDisconnectedSsh: true, sshHostOverrides: 'a=192.0.2.10' }
+  const host = mockHost({ results: { 'settings.get': () => ({ settings }) } })
+  const worker = await mountWorker(main, { host })
+  try {
+    await waitForMode(worker, 'ssh:a', 'ssh-stream')
+    writeFileSync(path.join(dir, 'host.json'), '{"ok":false,"error":"offline"}')
+    settings.probeDisconnectedSsh = false
+    const snap = await worker.request('monitor.refreshNow', {})
+    assert.equal(snap?.discoveryDegraded, true)
+    assert.equal(snap?.hosts[0]?.connectionState, 'disconnected')
+    assert.equal(snap?.hosts[0]?.metrics, null)
+    assert.deepEqual(worker.refusals, [])
+  } finally {
+    await worker.deactivate()
+    setHosts({})
+  }
+})
+
 test('retargeting a host clears its history and a failed manual probe can be retried', async () => {
   if (process.platform === 'win32') return
   setHosts({ a: true, b: false })

@@ -26,12 +26,12 @@ function escapeOpenSshOptionPath(filePath: string): string {
 /**
  * Single-line POSIX sh streaming probe: zero remote install, ~500 bytes per tick,
  * and safe even if the remote user's login shell is csh/tcsh (no embedded newlines).
- * Emits a fast initial pair (0.5s apart) so real CPU % and network B/s appear immediately.
+ * The initial pair provides deltas for Linux CPU and network counters.
  */
 export function buildRemoteProbeScript(intervalSec: number): string {
   const interval = Math.max(2, Math.min(60, Math.floor(intervalSec)))
   const darwinBranch = [
-    'echo "TS=$(date +%s 2>/dev/null || echo 0)"',
+    'echo "TS=$(date +%s.%N 2>/dev/null)"',
     'echo "CORES=$(sysctl -n hw.ncpu 2>/dev/null || echo 1)"',
     'echo "LOAD=$(sysctl -n vm.loadavg 2>/dev/null || echo 0 0 0)"',
     'BT=$(sysctl -n kern.boottime 2>/dev/null | sed -n "s/.*{ *sec = \\([0-9]*\\).*/\\1/p"); NOW=$(date +%s 2>/dev/null); if [ -n "$BT" ] && [ -n "$NOW" ]; then echo "UPTIME=$((NOW - BT))"; fi',
@@ -108,7 +108,7 @@ export function buildSshArgs(spec: SshConnectionSpec, remoteScript: string): str
     if (spec.username && !isSafeHostToken(spec.username)) {
       throw new Error('Invalid SSH username')
     }
-    if (spec.port && spec.port !== 22) {
+    if (spec.port !== undefined) {
       if (!Number.isInteger(spec.port) || spec.port < 1 || spec.port > 65535) {
         throw new Error('Invalid SSH port')
       }
@@ -251,6 +251,7 @@ export class SshHostStream {
 
   private launch(): void {
     if (this.disposed) return
+    this.prevRaw = null
     this.buffer = ''
     this.stderrBuf = ''
 

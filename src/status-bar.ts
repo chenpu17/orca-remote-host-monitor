@@ -22,6 +22,11 @@ function roundInt(value: number | null | undefined): string {
   return `${Math.round(value)}%`
 }
 
+function cpuText(host: HostSnapshot): string {
+  const cpu = host.metrics?.cpu
+  return (cpu?.estimated ? '≈' : '') + roundInt(cpu?.percent)
+}
+
 export function buildStatusBarSummary(
   snapshot: FleetSnapshot,
   activeIndex: number = 0
@@ -33,7 +38,7 @@ export function buildStatusBarSummary(
   const totalRemoteCount = snapshot.hosts.filter((h) => h.kind !== 'local').length
 
   const localPart = localHost
-    ? `${roundInt(localHost.metrics?.cpu?.percent)}·${roundInt(localHost.metrics?.memory?.usedPercent)}`
+    ? `${cpuText(localHost)}·${roundInt(localHost.metrics?.memory?.usedPercent)}`
     : null
 
   if (remoteHosts.length === 0) {
@@ -67,14 +72,14 @@ export function buildStatusBarSummary(
         ? 'warning'
         : 'neutral'
 
-  const cpu = roundInt(current.metrics?.cpu?.percent)
+  const cpu = cpuText(current)
   const mem = roundInt(current.metrics?.memory?.usedPercent)
   const remotePart = `${remoteHosts.length}·${idx + 1} ${cpu}·${mem}`
   const text = localPart ? `${localPart} | ${remotePart}` : remotePart
 
   const lines: string[] = []
   if (localHost) {
-    const lc = roundInt(localHost.metrics?.cpu?.percent)
+    const lc = cpuText(localHost)
     const lm = roundInt(localHost.metrics?.memory?.usedPercent)
     const ld = localHost.metrics?.disk ? ` D ${roundInt(localHost.metrics.disk.usedPercent)}` : ''
     const shortLocal = localHost.name.length > 18 ? `${localHost.name.slice(0, 17)}…` : localHost.name
@@ -83,12 +88,14 @@ export function buildStatusBarSummary(
 
   for (let i = 0; i < remoteHosts.length; i += 1) {
     const host = remoteHosts[i]!
-    const c = roundInt(host.metrics?.cpu?.percent)
+    const c = cpuText(host)
     const m = roundInt(host.metrics?.memory?.usedPercent)
     const d = host.metrics?.disk ? ` D ${roundInt(host.metrics.disk.usedPercent)}` : ''
     const shortName = host.name.length > 18 ? `${host.name.slice(0, 17)}…` : host.name
     const marker = i === idx ? '▸' : ' '
-    lines.push(`${marker} ${i + 1}. ${shortName} ${c}·${m}${d}`)
+    const line = `${marker} ${i + 1}. ${shortName} ${c}·${m}${d}`
+    if (i === idx) lines.unshift(line)
+    else lines.push(line)
   }
 
   let tooltip = lines.join('\n')

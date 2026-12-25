@@ -1,6 +1,6 @@
 # Remote Host Monitor for Orca
 
-Live **CPU, Memory, Disk, and Network** observability for your local machine and every Remote Server / SSH host in [Orca](https://orca.dev), styled to match Orca's native light and dark themes.
+Monitor **CPU, memory, disk, and network** for this computer and supported remote hosts in [Orca](https://orca.dev). The sidebar follows Orca's light and dark themes.
 
 ![Remote Host Monitor in Orca](./assets/cover.png)
 
@@ -18,6 +18,20 @@ orca plugin install chenpu17/orca-remote-host-monitor
 - **Compact progress-bar cards + 1-click ring view**: Aligned `CPU`, `MEM`, `DSK` bars with capacity details and live `NET ↓ / ↑` throughput. Click any host card to expand disk mounts, load average, uptime, and recent CPU/MEM sparkline.
 - **Native light/dark & bilingual UI**: Automatically follows Orca's theme tokens (`--orca-*`) and locale (English / 简体中文).
 
+## Reading the metrics
+
+| Source | Available metrics |
+| --- | --- |
+| Local macOS and Linux | CPU, memory, disk mounts, and network traffic |
+| Local Windows | CPU, memory, system drive usage, and aggregate traffic from `netstat -e` |
+| SSH to Linux or macOS | Requires a POSIX shell and standard system tools. Linux uses `/proc`. macOS estimates CPU from load. |
+| Paired server via Orca diagnostics | Memory and estimated CPU when available. Native Windows SSH shells do not run the POSIX sampler. |
+
+- **≈CPU** indicates the one-minute load divided by the core count. The status bar prefixes the percentage with **≈**. The first sample may be an estimate while the monitor waits for CPU counters.
+- Network rates need two valid readings. A missing rate can mean the counters reset or the sampling interval was invalid. A measured idle connection shows `0 B/s`.
+- If a container exposes only an overlay root filesystem, disk usage reflects that mount. Only the Windows system drive is collected on Windows.
+- A stale warning means samples stopped arriving. The sidebar hides expired measurements until data resumes. Local monitoring continues if remote discovery fails.
+
 ## Custom SSH aliases
 
 In the plugin settings, enter one mapping per line under **Custom SSH aliases**. A unique name works directly, for example `build-server=build-alias`. If two hosts share a name, run `orca host list --json` and use the host's ID with the prefix for its kind.
@@ -26,6 +40,8 @@ In the plugin settings, enter one mapping per line under **Custom SSH aliases**.
 env:<environment-id>=build-alias
 ssh:<ssh-target-id>=ops@192.0.2.10:2222
 ```
+
+Use the `env:` and `ssh:` prefixes only for IDs. A bare SSH alias inherits its OpenSSH configuration. An explicit port, including `:22`, takes precedence over the configuration file.
 
 Only an explicit SSH target link merges a Remote Server with an SSH host. An unlinked Remote Server uses Orca diagnostics unless you configure an override.
 
@@ -52,15 +68,9 @@ orca plugin dev watch .
 
 ## Publishing to Orca Community Catalog
 
-1. Ensure the `orca-plugin` topic is set on GitHub:
-   ```sh
-   gh repo edit chenpu17/orca-remote-host-monitor --add-topic orca-plugin
-   ```
-2. Generate the pinned release entry for `stablyai/orca-community-plugins`:
-   ```sh
-   orca plugin release-entry .
-   ```
-   and submit it to `orca-catalog.json` via pull request.
+1. Add the `orca-plugin` topic to the public repository.
+2. Check that `orca plugin validate .` passes and the version in `orca-plugin.json` matches the new `vX.Y.Z` tag.
+3. Push the version tag. The [community catalog](https://github.com/stablyai/orca-community-plugins) indexes it automatically. Check the [listing status](https://onorca.dev/plugins/chenpu17/orca-remote-host-monitor/). Publish corrections under a new tag.
 
 ## License
 

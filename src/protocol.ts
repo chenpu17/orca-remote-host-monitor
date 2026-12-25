@@ -92,6 +92,8 @@ export type MonitorSettings = {
 
 export type FleetSnapshot = {
   updatedAt: number
+  staleAfterMs?: number
+  discoveryDegraded?: boolean
   onlineCount: number
   totalCount: number
   hosts: HostSnapshot[]

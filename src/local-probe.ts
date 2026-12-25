@@ -1,5 +1,6 @@
-import { readFile } from 'node:fs/promises'
+import { readFile, statfs } from 'node:fs/promises'
 import os from 'node:os'
+import path from 'node:path'
 import { runExec } from './cli.ts'
 import {
   computeMetricsFromSamples,
@@ -9,11 +10,26 @@ import {
   parseProcMeminfo,
   parseProcNetDev,
   parseProcStatCpu,
+  parseWindowsNetstat,
   type RawCpuCounters,
   type RawNetCounters,
   type RawProbeSample
 } from './metrics-parser.ts'
-import type { HostMetrics, MemoryMetric } from './protocol.ts'
+import type { DiskMetric, HostMetrics, MemoryMetric } from './protocol.ts'
+
+async function windowsSystemDisk(root: string): Promise<DiskMetric | null> {
+  const { bsize, blocks, bfree, bavail } = await statfs(root)
+  const used = blocks - bfree
+  if (blocks <= 0 || bsize <= 0 || used < 0 || used + bavail <= 0) return null
+  const volume = {
+    filesystem: root,
+    mount: root,
+    usedBytes: used * bsize,
+    totalBytes: blocks * bsize,
+    usedPercent: Math.round(1000 * used / (used + bavail)) / 10
+  }
+  return { ...volume, mounts: [volume] }
+}
 
 export class LocalHostCollector {
   private prevSample: RawProbeSample | null = null
@@ -69,6 +85,14 @@ export class LocalHostCollector {
       if (netRes.code === 0) {
         netCounters = parseDarwinNetstat(netRes.stdout.split(/\r?\n/))
       }
+    } else if (platform === 'win32') {
+      const windows = process.env.SystemRoot || 'C:\\Windows'
+      const [volume, net] = await Promise.all([
+        windowsSystemDisk(path.win32.parse(windows).root).catch(() => null),
+        runExec(path.win32.join(windows, 'System32', 'netstat.exe'), ['-e'], { timeoutMs: 3_000 })
+      ])
+      disk = volume
+      if (net.code === 0) netCounters = parseWindowsNetstat(net.stdout)
     }
 
     if (!memory) {

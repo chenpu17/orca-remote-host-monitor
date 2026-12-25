@@ -170,6 +170,7 @@ export function parseProcMeminfo(lines: readonly string[]): MemoryMetric | null 
 export function parseDfOutput(lines: readonly string[]): DiskMetric | null {
   const seenDevices = new Set<string>()
   const mounts: DiskMountMetric[] = []
+  let overlayRoot: DiskMountMetric | undefined
 
   for (const rawLine of lines) {
     const line = rawLine.trim()
@@ -192,8 +193,9 @@ export function parseDfOutput(lines: readonly string[]): DiskMetric | null {
     }
 
     const fsLower = filesystem.toLowerCase()
+    const isOverlayRoot = mount === '/' && (fsLower === 'overlay' || fsLower === 'overlayfs')
     if (
-      IGNORED_FS_TYPES.has(fsLower) ||
+      (IGNORED_FS_TYPES.has(fsLower) && !isOverlayRoot) ||
       fsLower === 'none' ||
       fsLower === 'udev' ||
       fsLower.startsWith('shm') ||
@@ -229,15 +231,12 @@ export function parseDfOutput(lines: readonly string[]): DiskMetric | null {
     const usedPercent =
       effectiveTotal > 0 ? clampPercent((usedKb / effectiveTotal) * 100) : clampPercent((usedKb / totalKb) * 100)
 
-    mounts.push({
-      mount,
-      filesystem,
-      usedBytes,
-      totalBytes,
-      usedPercent
-    })
+    const metric = { mount, filesystem, usedBytes, totalBytes, usedPercent }
+    if (isOverlayRoot) overlayRoot = metric
+    else mounts.push(metric)
   }
 
+  if (!mounts.length && overlayRoot) mounts.push(overlayRoot)
   if (mounts.length === 0) return null
 
   // On macOS APFS, `/System/Volumes/Data` holds actual user data while `/` is the sealed system snapshot.
@@ -291,6 +290,15 @@ export function parseProcNetDev(lines: readonly string[]): RawNetCounters | null
   }
 
   return interfaceCount > 0 ? { rxBytes, txBytes, interfaceCount } : null
+}
+
+/** Windows netstat -e reports received/sent bytes before the packet counters, with localized labels. */
+export function parseWindowsNetstat(output: string): RawNetCounters | null {
+  const row = output.split(/\r?\n/).find((line) => /\s+\d+\s+\d+\s*$/.test(line))
+  if (!row) return null
+  const [rxBytes, txBytes] = row.trim().split(/\s+/).slice(-2).map(Number)
+  if (rxBytes === undefined || txBytes === undefined || !Number.isFinite(rxBytes + txBytes)) return null
+  return { rxBytes, txBytes, interfaceCount: 1 }
 }
 
 /** Parses macOS `netstat -ibn` byte counters across physical Link# interfaces. */
@@ -540,19 +548,6 @@ export function computeMetricsFromSamples(
         txBytesPerSec: Math.round(dTx / dtSec),
         interfaceCount: current.netCounters.interfaceCount
       }
-    } else {
-      // Keep NET visible at 0 B/s across counter wraparound, interface changes, or wake from sleep.
-      network = {
-        rxBytesPerSec: 0,
-        txBytesPerSec: 0,
-        interfaceCount: current.netCounters.interfaceCount
-      }
-    }
-  } else if (current.netCounters) {
-    network = {
-      rxBytesPerSec: 0,
-      txBytesPerSec: 0,
-      interfaceCount: current.netCounters.interfaceCount
     }
   }
 

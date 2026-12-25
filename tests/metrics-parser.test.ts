@@ -7,9 +7,10 @@ import {
   parseProcMeminfo,
   parseProcNetDev,
   parseProcStatCpu,
-  parseRawProbeBlock
+  parseRawProbeBlock,
+  parseWindowsNetstat
 } from '../src/metrics-parser'
-import { parseSshOverrides } from '../src/host-discovery'
+import { parseSshOverrides, reconcileDiscoveredHosts } from '../src/host-discovery'
 import { buildRemoteProbeScript, buildSshArgs } from '../src/ssh-probe'
 import { buildStatusBarSummary } from '../src/status-bar'
 import type { FleetSnapshot } from '../src/protocol'
@@ -95,7 +96,39 @@ NET_END
   const metrics = computeMetricsFromSamples(raw2, raw1)
   assert.equal(metrics.cpu?.estimated, false)
   assert.equal(metrics.cpu?.percent, 100)
-  assert.deepEqual(metrics.network, { rxBytesPerSec: 0, txBytesPerSec: 0, interfaceCount: 1 })
+  assert.equal(metrics.network, null)
+})
+
+test('distinguishes an unmeasured rate from a measured idle Windows interface', () => {
+  const net = parseWindowsNetstat('接收   发送\r\n字节   123400   56000\r\n单播数据包   5  6')
+  assert.deepEqual(net, { rxBytes: 123400, txBytes: 56000, interfaceCount: 1 })
+  const raw = parseRawProbeBlock('OS=Windows\nCPU_PCT=5\n', 1000)
+  assert.ok(raw)
+  const first = { ...raw, netCounters: net }
+  assert.equal(computeMetricsFromSamples(first, null).network, null)
+  assert.equal(computeMetricsFromSamples(first, first).network, null)
+  assert.equal(computeMetricsFromSamples({ ...first, timestampMs: 1500 }, first).network?.rxBytesPerSec, 0)
+})
+
+test('a qualified override cannot attach a replacement SSH target to an old pairing or a display name', () => {
+  const hosts = reconcileDiscoveredHosts({
+    cliHosts: [{ kind: 'ssh', id: 's', name: 'replacement', connected: true }],
+    cliEnvs: [
+      { id: 'original', sshAccess: { sshTargetId: 's', sshTargetGeneration: 1 } },
+      { id: 'other', name: 'ssh:s' }
+    ],
+    persistedSshTargets: new Map([['s', { generation: 2, host: 'new.invalid' }]]),
+    overrides: parseSshOverrides('ssh:s=ops@new.invalid:22'),
+    sshAliases: new Set(),
+    showLocalMachine: false
+  })
+  assert.equal(hosts.length, 3)
+  assert.equal(hosts.find((h) => h.id === 'env:original')?.connectionState, 'disconnected')
+  assert.deepEqual(hosts.filter((h) => h.sshSpec).map((h) => h.id), ['ssh:s'])
+  const target = hosts.find((h) => h.id === 'ssh:s')?.sshSpec
+  assert.ok(target)
+  const args = buildSshArgs(target, 'true')
+  assert.equal(args[args.indexOf('-p') + 1], '22')
 })
 
 test('parses Orca diagnostics.memory fallback snapshot cleanly', () => {
@@ -128,6 +161,7 @@ test('parses df mounts with spaces and ignores virtual filesystems and container
   assert.equal(df?.mount, '/')
   assert.equal(df?.mounts[1]?.filesystem, '//nas/My Share')
   assert.equal(df?.mounts[1]?.mount, '/mnt/My Share')
+  assert.equal(parseDfOutput(['overlay 100000 30000 70000 30% /'])?.usedPercent, 30)
 
   const net = parseProcNetDev([
     'lo: 100 0 0 0 0 0 0 0 100 0 0 0 0 0 0 0',
