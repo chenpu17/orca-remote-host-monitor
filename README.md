@@ -12,7 +12,7 @@ orca plugin install chenpu17/orca-remote-host-monitor
 
 ## Features
 
-- **Compact rotating status bar**: Displays local `CPU%·MEM%` alongside a rotating remote host summary (`18%·62% | 3·1 34%·58%`), with a numbered hover tooltip and **click-to-toggle** right sidebar access.
+- **Compact rotating status bar** displays CPU (▣) and memory (▥) as whole percentages. In `▣ 18% ▥ 62% │ 1/3 ▣ 34% ▥ 58%`, the first pair is local and the second is the first of three connected remote hosts. The compact readout stops at 99% to keep a stable width. Hover to see host names and uncapped readings, including 100%, or click the summary to toggle the right sidebar.
 - **Zero remote installation**: Streams lightweight `/proc` + `df` samples over a single persistent `ssh` connection per connected host, honoring Orca's verified `ssh-host-keys.json`.
 - **Graceful Orca fallback**: Automatically discovers both paired **Remote Servers** and **SSH Hosts** configured in Orca. When SSH key auth is not yet configured for a paired Remote Server, falls back cleanly to Orca's built-in diagnostics channel (CPU & Memory) until SSH key auth is enabled.
 - **Compact progress-bar cards + 1-click ring view**: Aligned `CPU`, `MEM`, `DSK` bars with capacity details and live `NET ↓ / ↑` throughput. Click any host card to expand disk mounts, load average, uptime, and recent CPU/MEM sparkline.
@@ -27,7 +27,7 @@ orca plugin install chenpu17/orca-remote-host-monitor
 | SSH to Linux or macOS | Requires a POSIX shell and standard system tools. Linux uses `/proc`. macOS estimates CPU from load. |
 | Paired server via Orca diagnostics | Memory and estimated CPU when available. Native Windows SSH shells do not run the POSIX sampler. |
 
-- **≈CPU** indicates the one-minute load divided by the core count. The status bar prefixes the percentage with **≈**. The first sample may be an estimate while the monitor waits for CPU counters.
+- **≈CPU** in the sidebar indicates the one-minute load divided by the core count. Hover over the status bar to see estimated CPU readings marked with **≈**. The first sample may be an estimate while the monitor waits for CPU counters.
 - Network rates need two valid readings. A missing rate can mean the counters reset or the sampling interval was invalid. A measured idle connection shows `0 B/s`.
 - If a container exposes only an overlay root filesystem, disk usage reflects that mount. Only the Windows system drive is collected on Windows.
 - A stale warning means samples stopped arriving. The sidebar hides expired measurements until data resumes. Local monitoring continues if remote discovery fails.
@@ -44,6 +44,8 @@ ssh:<ssh-target-id>=ops@192.0.2.10:2222
 Use the `env:` and `ssh:` prefixes only for IDs. A bare SSH alias inherits its OpenSSH configuration. An explicit port, including `:22`, takes precedence over the configuration file.
 
 Only an explicit SSH target link merges a Remote Server with an SSH host. An unlinked Remote Server uses Orca diagnostics unless you configure an override.
+
+If an SSH target is replaced under the same ID, the old environment stays separate. Only an explicit `env:<environment-id>` override applies to it. Without a confirmed online state, automatic probing stays off unless you enable probing disconnected SSH hosts. You can still probe the override manually.
 
 ## Screenshots
 

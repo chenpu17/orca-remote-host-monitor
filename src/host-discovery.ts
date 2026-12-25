@@ -414,9 +414,11 @@ export function reconcileDiscoveredHosts(input: ReconcileDiscoveryInput): Discov
 
   const consumedSshIds = new Set<string>()
   const mismatched = new Set<string>()
+  const sshLinks = new Map<string, SshLink>()
   for (const [envId, env] of envById) {
-    const link = env.sshAccess ?? env.orcadDeployment
+    const link = env.sshAccess?.sshTargetId ? env.sshAccess : env.orcadDeployment
     if (!link?.sshTargetId) continue
+    sshLinks.set(envId, link)
     const generation = persistedSshTargets.get(link.sshTargetId)?.generation
     if (generation != null && link.sshTargetGeneration != null && generation !== link.sshTargetGeneration) {
       mismatched.add(envId)
@@ -468,21 +470,21 @@ export function reconcileDiscoveredHosts(input: ReconcileDiscoveryInput): Discov
     const cliEnvHost = environmentHosts.get(envId)
     const name = env?.name || cliEnvHost?.name || envId
     const hostId = `env:${envId}`
-    const link = env?.sshAccess ?? env?.orcadDeployment
+    const link = sshLinks.get(envId)
     const mismatch = mismatched.has(envId)
     const linkedSshId = mismatch ? null : link?.sshTargetId ?? null
     const linkedSshEntry = linkedSshId ? sshEntryById.get(linkedSshId) : undefined
 
     const persistedTarget = linkedSshId ? persistedSshTargets.get(linkedSshId) : undefined
-    const explicitOverride =
-      overrides.get(hostId) ??
-      unqualified(envId) ??
-      (linkedSshId ? overrides.get(`ssh:${linkedSshId}`) ?? unqualified(linkedSshId) : undefined) ??
-      byName(name)
-
-    // Only a linked SSH target may supply a config alias.
-    let sshSpec: SshConnectionSpec | null =
-      mismatch ? null : explicitOverride ?? (persistedTarget ? buildSshSpecFromPersisted(persistedTarget) : null)
+    // A replaced target cannot supply an alias or inherit a name-based override.
+    let sshSpec = overrides.get(hostId) ?? null
+    if (!sshSpec && !mismatch) {
+      sshSpec =
+        unqualified(envId) ??
+        (linkedSshId ? overrides.get(`ssh:${linkedSshId}`) ?? unqualified(linkedSshId) : undefined) ??
+        byName(name) ??
+        (persistedTarget ? buildSshSpecFromPersisted(persistedTarget) : null)
+    }
 
     if (!sshSpec && !persistedTarget && linkedSshEntry?.name && sshAliases.has(linkedSshEntry.name)) {
       sshSpec = {
@@ -498,7 +500,9 @@ export function reconcileDiscoveredHosts(input: ReconcileDiscoveryInput): Discov
     if (linkedSshEntry) {
       const sshState = resolveExplicitConnectionState(linkedSshEntry)
       connectionState = sshState === 'unknown' ? 'disconnected' : sshState
-    } else if (linkedSshId || mismatch) {
+    } else if (mismatch) {
+      connectionState = resolveExplicitConnectionState(cliEnvHost) === 'connected' ? 'connected' : 'disconnected'
+    } else if (linkedSshId) {
       connectionState = 'disconnected'
     } else {
       connectionState = resolveExplicitConnectionState(cliEnvHost)

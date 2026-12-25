@@ -3,6 +3,8 @@ import type { FleetSnapshot, FleetSnapshotChunk, HostHistoryPoint, HostSnapshot 
 type ViewMode = 'bars' | 'rings'
 
 const VIEW_MODE_KEY = 'rhm.viewMode'
+// With no live samples, only discovery publishes snapshots (12 s interval, up to 8 s per query).
+const MIN_SNAPSHOT_TIMEOUT_MS = 30_000
 const GITHUB_REPO_URL = 'https://github.com/chenpu17/orca-remote-host-monitor'
 const RING_RADIUS = 17
 const RING_CIRC = 2 * Math.PI * RING_RADIUS
@@ -692,8 +694,9 @@ function renderSnapshot(snapshot: FleetSnapshot): void {
 
   const now = Date.now()
   const staleAfter = snapshot.staleAfterMs ?? Math.max(15_000, (snapshot.settings.pollIntervalSec || 3) * 3000 + 5000)
-  const silent = now - snapshot.updatedAt > staleAfter
-  nextExpiry = silent ? Infinity : snapshot.updatedAt + staleAfter + 1
+  const snapshotTimeout = Math.max(MIN_SNAPSHOT_TIMEOUT_MS, staleAfter)
+  const silent = now - snapshot.updatedAt > snapshotTimeout
+  nextExpiry = silent ? Infinity : snapshot.updatedAt + snapshotTimeout + 1
   const warning = document.getElementById('monitor-warning')
   if (warning) {
     const text = silent ? copy.paused : snapshot.discoveryDegraded ? copy.degraded : ''

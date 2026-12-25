@@ -17,15 +17,81 @@ function maxPercentForHost(host: HostSnapshot): number {
   )
 }
 
-function roundInt(value: number | null | undefined): string {
+function formatPercent(value: number | null | undefined, limit = 100): string {
   if (value === null || value === undefined || !Number.isFinite(value)) return '—'
-  return `${Math.round(value)}%`
+  return `${Math.min(limit, Math.max(0, Math.round(value)))}%`
 }
 
-function cpuText(host: HostSnapshot): string {
-  const cpu = host.metrics?.cpu
-  return (cpu?.estimated ? '≈' : '') + roundInt(cpu?.percent)
+// Orca status items are plain text. Widths are in 1/1000 em for Geist with Orca's 0.01em tracking.
+const WIDTH: Record<string, number> = {
+  0: 673, 1: 394, 2: 629, 3: 623, 4: 625, 5: 636, 6: 603, 7: 534, 8: 614, 9: 603,
+  '—': 917, '/': 490, '%': 812
 }
+const KERN: Record<string, number> = {
+  '00': 10, '01': -10, '04': -10, '06': 10, '07': -40,
+  10: -10, 11: -40, 12: -10, 14: -20, 16: -10, 17: -20, 18: -20,
+  21: -10, 23: -20, 24: -40, 27: -30, 37: -20, 40: -10, 41: -20, 43: -20, 46: -10, 47: -30,
+  50: -20, 52: -10, 56: -20, 57: -50, 61: -20, 62: -10, 67: -40, 71: 10, 72: -10, 74: -60,
+  77: 20, 78: -10, 81: -20, 87: -20, 90: 10, 91: -10, 94: -10, 96: 10, 97: -40,
+  '4%': -20, '7%': 10,
+  '1/': -20, '2/': -10, '3/': -30, '5/': -20, '6/': -20, '7/': -60,
+  '/0': -20, '/1': -20, '/2': -40, '/3': -40, '/4': -80, '/5': -10, '/6': -20, '/8': -20, '/9': -20
+}
+
+function numberWidth(text: string): number {
+  let width = 0
+  for (let i = 0; i < text.length; i++) {
+    width += (WIDTH[text[i]!] ?? 0) + (KERN[text.slice(i, i + 2)] ?? 0)
+  }
+  return width
+}
+
+const SPACES: [number, string][] = [
+  [1010, '\u2003'], [673, '\u2007'], [510, '\u2002'], [343, '\u2004'], [260, '\u2005'],
+  [210, '\u2009'], [177, '\u2006'], [73, '\u200a'], [0, '']
+]
+
+// Three spaces cover the useful gaps without approaching Orca's 64-character limit.
+const PADDING = SPACES.flatMap(([a, first], i) =>
+  SPACES.slice(i).flatMap(([b, second], j) =>
+    SPACES.slice(i + j).map(([c, third]) => ({ width: a + b + c, text: first + second + third }))
+  )
+)
+
+function gap(width: number) {
+  return PADDING.reduce((best, entry) =>
+    Math.abs(entry.width - width) < Math.abs(best.width - width) ? entry : best
+  )
+}
+
+const CPU_SLOT = 2288
+const PAIR_WIDTH = 4580 // Excludes the two fixed symbols and their hair spaces.
+
+function compactMetrics(host: HostSnapshot): string {
+  const cpu = formatPercent(host.metrics?.cpu?.percent, 99)
+  const mem = formatPercent(host.metrics?.memory?.usedPercent, 99)
+  const cpuWidth = numberWidth(cpu)
+  const middle = gap(CPU_SLOT - cpuWidth)
+  const end = gap(PAIR_WIDTH - cpuWidth - middle.width - numberWidth(mem))
+  return `▣\u200a${cpu}${middle.text}▥\u200a${mem}${end.text}`
+}
+
+function remotePosition(index: number, count: number): string {
+  const position = `${index}/${count}`
+  const target = 2 * String(count).length * WIDTH['0']! + WIDTH['/']! + 100
+  return gap(target - numberWidth(position)).text + position
+}
+
+function tooltipHost(host: HostSnapshot, nameLimit = 18): string {
+  const name = host.name.length > nameLimit ? `${host.name.slice(0, nameLimit - 1)}…` : host.name
+  const cpu = host.metrics?.cpu
+  const cpuText = (cpu?.estimated ? '≈' : '') + formatPercent(cpu?.percent)
+  const memory = formatPercent(host.metrics?.memory?.usedPercent)
+  const disk = host.metrics?.disk ? ` · DSK ${formatPercent(host.metrics.disk.usedPercent)}` : ''
+  return `${name}  CPU ${cpuText} · MEM ${memory}${disk}`
+}
+
+const HOST_SEPARATOR = '│'
 
 export function buildStatusBarSummary(
   snapshot: FleetSnapshot,
@@ -35,23 +101,14 @@ export function buildStatusBarSummary(
   const remoteHosts = snapshot.hosts.filter(
     (h) => h.kind !== 'local' && h.connectionState === 'connected'
   )
-  const totalRemoteCount = snapshot.hosts.filter((h) => h.kind !== 'local').length
-
-  const localPart = localHost
-    ? `${cpuText(localHost)}·${roundInt(localHost.metrics?.memory?.usedPercent)}`
-    : null
-
   if (remoteHosts.length === 0) {
-    const localPeak = localHost ? maxPercentForHost(localHost) : 0
-    const tone: StatusBarTone = localPeak >= 90 ? 'danger' : 'neutral'
-    if (localPart) {
-      const text = totalRemoteCount > 0 ? `${localPart} | 0` : localPart
-      const d = localHost?.metrics?.disk ? ` D ${roundInt(localHost.metrics.disk.usedPercent)}` : ''
-      const rawTip = `${localHost!.name}: ${localPart}${d}`
+    if (localHost) {
+      const totalRemoteCount = snapshot.hosts.length - 1
+      const offline = totalRemoteCount > 0 ? HOST_SEPARATOR + remotePosition(0, totalRemoteCount) : ''
       return {
-        text: text.slice(0, 64),
-        tone,
-        tooltip: rawTip.length > 250 ? `${rawTip.slice(0, 249)}…` : rawTip
+        text: (compactMetrics(localHost) + offline).slice(0, 64),
+        tone: maxPercentForHost(localHost) >= 90 ? 'danger' : 'neutral',
+        tooltip: tooltipHost(localHost, 180)
       }
     }
     return {
@@ -72,28 +129,16 @@ export function buildStatusBarSummary(
         ? 'warning'
         : 'neutral'
 
-  const cpu = cpuText(current)
-  const mem = roundInt(current.metrics?.memory?.usedPercent)
-  const remotePart = `${remoteHosts.length}·${idx + 1} ${cpu}·${mem}`
-  const text = localPart ? `${localPart} | ${remotePart}` : remotePart
+  const remotePart = `${remotePosition(idx + 1, remoteHosts.length)}\u2009${compactMetrics(current)}`
+  const text = localHost ? compactMetrics(localHost) + HOST_SEPARATOR + remotePart : remotePart
 
   const lines: string[] = []
-  if (localHost) {
-    const lc = cpuText(localHost)
-    const lm = roundInt(localHost.metrics?.memory?.usedPercent)
-    const ld = localHost.metrics?.disk ? ` D ${roundInt(localHost.metrics.disk.usedPercent)}` : ''
-    const shortLocal = localHost.name.length > 18 ? `${localHost.name.slice(0, 17)}…` : localHost.name
-    lines.push(`• ${shortLocal} ${lc}·${lm}${ld}`)
-  }
+  if (localHost) lines.push(`• ${tooltipHost(localHost)}`)
 
   for (let i = 0; i < remoteHosts.length; i += 1) {
     const host = remoteHosts[i]!
-    const c = cpuText(host)
-    const m = roundInt(host.metrics?.memory?.usedPercent)
-    const d = host.metrics?.disk ? ` D ${roundInt(host.metrics.disk.usedPercent)}` : ''
-    const shortName = host.name.length > 18 ? `${host.name.slice(0, 17)}…` : host.name
     const marker = i === idx ? '▸' : ' '
-    const line = `${marker} ${i + 1}. ${shortName} ${c}·${m}${d}`
+    const line = `${marker} ${i + 1}. ${tooltipHost(host)}`
     if (i === idx) lines.unshift(line)
     else lines.push(line)
   }

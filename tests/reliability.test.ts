@@ -170,7 +170,7 @@ test('scales freshness threshold with pollIntervalSec and flags stale/errored ho
     ]
   }
   const sb = buildStatusBarSummary(staleSnapshot, 0)
-  assert.equal(sb.text, '1·1 —·—')
+  assert.deepEqual(sb.text.match(/\d+/g), ['1', '1'])
   assert.equal(sb.tone, 'warning')
 })
 

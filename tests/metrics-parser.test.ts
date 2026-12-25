@@ -110,6 +110,45 @@ test('distinguishes an unmeasured rate from a measured idle Windows interface', 
   assert.equal(computeMetricsFromSamples({ ...first, timestampMs: 1500 }, first).network?.rxBytesPerSec, 0)
 })
 
+test('an empty SSH access record preserves the deployment link and its generation', () => {
+  const hosts = reconcileDiscoveredHosts({
+    cliHosts: [{ kind: 'ssh', id: 's', connected: true }],
+    cliEnvs: [{ id: 'e', sshAccess: {}, orcadDeployment: { sshTargetId: 's', sshTargetGeneration: 1 } }],
+    persistedSshTargets: new Map([['s', { generation: 1, host: 'original.invalid' }]]),
+    overrides: new Map(),
+    sshAliases: new Set(),
+    showLocalMachine: false
+  })
+  assert.deepEqual(hosts.map((h) => [h.id, h.sshTargetId, h.sshGeneration, h.sshSpec?.host]), [
+    ['env:e', 's', 1, 'original.invalid']
+  ])
+})
+
+test('a replacement target cannot supply the old environment address or connection state', () => {
+  const input = {
+    cliHosts: [{ kind: 'ssh', id: 's', connected: true }],
+    cliEnvs: [{ id: 'e', name: 'build', sshAccess: {}, orcadDeployment: { sshTargetId: 's', sshTargetGeneration: 1 } }],
+    persistedSshTargets: new Map([['s', { generation: 2, host: 'new.invalid' }]]),
+    overrides: parseSshOverrides('ssh:s=new-alias\ne=bare-id\nbuild=name-alias'),
+    sshAliases: new Set<string>(),
+    showLocalMachine: false
+  }
+  const offline = reconcileDiscoveredHosts({
+    ...input,
+    overrides: parseSshOverrides('env:e=original-alias\nssh:s=new-alias')
+  }).find((h) => h.id === 'env:e')
+  assert.equal(offline?.sshTargetId, null)
+  assert.equal(offline?.sshSpec?.host, 'original-alias')
+  assert.equal(offline?.connectionState, 'disconnected')
+
+  const online = reconcileDiscoveredHosts({
+    ...input,
+    cliHosts: [...input.cliHosts, { kind: 'environment', id: 'e', connected: true }]
+  }).find((h) => h.id === 'env:e')
+  assert.equal(online?.sshSpec, null)
+  assert.equal(online?.connectionState, 'connected')
+})
+
 test('a qualified override cannot attach a replacement SSH target to an old pairing or a display name', () => {
   const hosts = reconcileDiscoveredHosts({
     cliHosts: [{ kind: 'ssh', id: 's', name: 'replacement', connected: true }],
@@ -239,7 +278,7 @@ test('hardens SSH overrides, SSH args, and status bar summary formatting', () =>
   }
   const sb = buildStatusBarSummary(snapshot, 0)
   assert.equal(sb.tone, 'warning')
-  assert.equal(sb.text, '1·1 42%·78%')
+  assert.deepEqual(sb.text.match(/\d+/g), ['1', '1', '42', '78'])
   assert.ok(sb.tooltip.includes('1. prod-web-1'))
 
   const withLocal: FleetSnapshot = {
@@ -271,6 +310,6 @@ test('hardens SSH overrides, SSH args, and status bar summary formatting', () =>
     ]
   }
   const sbLocal = buildStatusBarSummary(withLocal, 0)
-  assert.equal(sbLocal.text, '12%·75% | 1·1 42%·78%')
+  assert.deepEqual(sbLocal.text.match(/\d+/g), ['12', '75', '1', '1', '42', '78'])
   assert.ok(sbLocal.tooltip.includes('MacBook Pro'))
 })

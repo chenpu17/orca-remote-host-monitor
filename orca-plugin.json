@@ -4,7 +4,7 @@
   "execution": "trusted-worker",
   "id": "remote-host-monitor",
   "name": "Remote Host Monitor",
-  "version": "0.1.7",
+  "version": "0.1.8",
   "description": "Monitor CPU, memory, disk, and network on your computer and supported Orca remote hosts. Includes a rotating status bar, sidebar with trends, and clearly marked estimates. No remote agent installation required.",
   "license": "MIT",
   "author": {
@@ -63,7 +63,6 @@
     "statusBarItems": [
       {
         "id": "summary",
-        "icon": "activity",
         "text": "Hosts",
         "tooltip": "Remote Host Monitor — click to toggle panel",
         "command": "open-monitor"
